@@ -1,0 +1,17 @@
+# Dominio pagos: pipeline SDP que reutiliza el núcleo genérico y la conexión
+# compartida del bundle. Entidades en dominios/pagos/*.yaml.
+resources:
+  pipelines:
+    ldp_kafka_pagos:
+      name: LDP_Kafka_pagos
+      catalog: ${var.pipeline_catalog}
+      target: ${var.pipeline_schema}
+      serverless: true
+      continuous: false
+      libraries:
+        - file:
+            path: ${workspace.file_path}/framework/kafka_ingest.py
+      configuration:
+        framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
+        framework.entities_dir: ${workspace.file_path}/dominios/pagos
+        framework.environment: ${var.kafka_environment}

@@ -1,0 +1,48 @@
+# =============================================================================
+# Framework de ingesta Kafka -> Lakehouse (metadata-driven)
+# Conexión al cluster Kafka de Aiven y al Schema Registry (Karapace).
+# AMBIENTE: dev — un archivo por ambiente
+# (config/kafka_connection_<ambiente>.yaml, referenciado por los pipelines con
+# ${bundle.target}). Compartida por los pipelines ETL de dominio vía el parámetro
+# framework.connection_file; el framework (framework/kafka_ingest.py) lee este
+# archivo al iniciar.
+# =============================================================================
+kafka:
+  bootstrap_servers: "kafka-utec-pe-01-utec-data.b.aivencloud.com:28780"
+  security_protocol: "SASL_SSL"     # TLS + SASL (Aiven)
+  sasl_mechanism: "PLAIN"
+  # Credenciales como SECRETOS DE UNITY CATALOG (catalog.schema.secret).
+  # Mismos nombres de secreto en todos los ambientes: el sufijo del catálogo
+  # (bronze_dev / bronze_uat / bronze_prod) define el ambiente. El framework los
+  # lee con dbutils.secrets.get(catalog=..., schema=..., key=...).
+  secret_catalog: "bronze_dev"
+  secret_schema: "sch_stream_app_banca"
+  username_secret_key: "kafka_username"
+  password_secret_key: "kafka_password"
+  # CA del proyecto Aiven: archivo en el UC Volume del esquema (no va en el YAML).
+  truststore_pem_file: "/Volumes/bronze_dev/sch_stream_app_banca/kafka_config/aiven_ca.pem"
+  # Opciones por defecto del lector Kafka (aplicables a todas las entidades;
+  # cada entidad puede sobrescribirlas en su propio YAML).
+  defaults:
+    startingOffsets: "earliest"
+    failOnDataLoss: "true"
+    maxOffsetsPerTrigger: "10000"
+
+schema_registry:
+  # Karapace (API compatible con Confluent). Usa certificado público: no requiere CA extra.
+  url: "https://kafka-utec-pe-01-utec-data.b.aivencloud.com:28772"
+  # Credenciales como secretos UC (mismos nombres en todos los ambientes).
+  secret_catalog: "bronze_dev"
+  secret_schema: "sch_stream_app_banca"
+  username_secret_key: "schema_registry_username"
+  password_secret_key: "schema_registry_password"
+  # PERMISSIVE: los registros que no se pueden deserializar devuelven payload NULL
+  # y el framework los enruta a la tabla DLQ del dominio en lugar de fallar el pipeline.
+  deserialization_mode: "PERMISSIVE"
+  # none (default): ignora cambios de schema | restart: reinicia el flujo cuando cambia el schema
+  schema_evolution_mode: "none"
+
+framework:
+  # Plantilla de la tabla DLQ del dominio (admite nombre calificado y el marcador {domain}).
+  # Cada pipeline (dominio) necesita su propia DLQ: una streaming table pertenece a un solo pipeline.
+  dlq_table: bronze.sch_stream_app_banca.bronze_dlq_{domain}

@@ -1,0 +1,22 @@
+# =============================================================================
+# Entidad: transacciones_tarjeta (dominio pagos — pipeline LDP_Kafka_pagos)
+# Para ingerir una nueva entidad: copia este archivo en la carpeta del dominio,
+# ajusta los parámetros y relanza el pipeline. El framework genera:
+#   - bronze.sch_stream_app_banca.transacciones_tarjeta (payload + value_binary + metadata Kafka)
+#   - flujo dlq_transacciones_tarjeta hacia la DLQ del dominio (bronze_dlq_pagos)
+# =============================================================================
+
+entity: transacciones_tarjeta
+topic: banco.transacciones_tarjeta
+schema_subject: banco.transacciones_tarjeta-value
+bronze_table: bronze.sch_stream_app_banca.transacciones_tarjeta
+
+# Opcional: sobrescribe las opciones por defecto de kafka_connection.yaml
+options:
+  maxOffsetsPerTrigger: "20000"
+
+# Opcional: expectativas de calidad (expresiones SQL sobre la columna payload).
+# Las filas que NO cumplan van a la DLQ con el nombre de la expectativa fallida.
+expectations:
+  transaccion_id_presente: "payload.transaccion_id IS NOT NULL"
+  monto_valido: "payload.monto >= 0"

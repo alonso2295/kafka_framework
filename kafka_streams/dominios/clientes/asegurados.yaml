@@ -1,0 +1,23 @@
+# =============================================================================
+# Entidad: asegurados (dominio clientes — pipeline LDP_Kafka_clientes)
+# Para ingerir una nueva entidad: copia este archivo en la carpeta del dominio,
+# ajusta los parámetros y relanza el pipeline. El framework genera:
+#   - bronze.sch_stream_app_banca.asegurados (payload deserializado + value_binary + metadata Kafka)
+#   - flujo dlq_asegurados hacia la DLQ del dominio (bronze_dlq_clientes)
+# =============================================================================
+
+entity: asegurados
+topic: banco.asegurados
+# OJO: este subject fue registrado en el Schema Registry SIN el sufijo "-value".
+schema_subject: banco.asegurados
+bronze_table: bronze.sch_stream_app_banca.asegurados
+
+# Opcional: sobrescribe las opciones por defecto de kafka_connection.yaml
+options:
+  maxOffsetsPerTrigger: "20000"
+
+# Opcional: expectativas de calidad (expresiones SQL sobre la columna payload).
+# Las filas que NO cumplan van a la DLQ con el nombre de la expectativa fallida.
+expectations:
+  evento_id_presente: "payload.evento_id IS NOT NULL"
+  monto_pagado_valido: "payload.monto_pagado >= 0"

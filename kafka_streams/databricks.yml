@@ -1,0 +1,60 @@
+# Declarative Automation Bundle configuration, more info here: https://docs.databricks.com/en/dev-tools/bundles/settings.html
+bundle:
+  name: "kafka_streams"
+
+include:
+  - resources/*.yml
+  - resources/*/*.yml
+
+# ---------------------------------------------------------------------------
+# Parámetros del framework de ingesta Kafka (compartidos por todos los
+# dominios; cada target puede sobreescribirlos).
+# ---------------------------------------------------------------------------
+variables:
+  pipeline_catalog:
+    description: "Catálogo del pipeline (default para tablas no calificadas)"
+    default: workspace
+  pipeline_schema:
+    description: "Schema (target) del pipeline"
+    default: default
+  kafka_environment:
+    description: "Ambiente del framework (framework.environment): sufija el catálogo de las tablas bronze calificadas (bronze.s.t -> bronze_<env>.s.t). Vacío = sin sufijo."
+    default: ""
+
+targets:
+  # The 'dev' target, for development purposes. This target is the default.
+  dev:
+    mode: development
+    default: true
+    variables:
+      # En dev las tablas bronze van a bronze_dev.sch_stream_app_banca.*
+      kafka_environment: dev
+    workspace:
+      host: https://dbc-ad9f621f-e340.cloud.databricks.com
+
+  # The 'uat' target, used for certification (certificación).
+  uat:
+    mode: production
+    variables:
+      # En uat las tablas bronze van a bronze_uat.sch_stream_app_banca.*
+      kafka_environment: uat
+    workspace:
+      host: https://dbc-ad9f621f-e340.cloud.databricks.com
+      root_path: /Users/jamd221195@gmail.com/.bundle/${bundle.name}/${bundle.target}
+    run_as:
+      user_name: jamd221195@gmail.com
+
+  # The 'prod' target, used for production deployment.
+  prod:
+    mode: production
+    variables:
+      # En prod las tablas bronze van a bronze_prod.sch_stream_app_banca.*
+      kafka_environment: prod
+    workspace:
+      host: https://dbc-ad9f621f-e340.cloud.databricks.com
+      # We always use /Users/jamd221195@gmail.com for all resources to make sure we only have a single copy.
+      root_path: /Users/jamd221195@gmail.com/.bundle/${bundle.name}/${bundle.target}
+    run_as:
+      # This runs as jamd221195@gmail.com in production. We could also use a service principal here,
+      # see https://docs.databricks.com/dev-tools/bundles/permissions.html.
+      user_name: jamd221195@gmail.com

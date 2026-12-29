@@ -1,0 +1,17 @@
+# Dominio clientes: pipeline SDP que reutiliza el núcleo genérico y la conexión
+# compartida del bundle. Entidades en dominios/clientes/*.yaml.
+resources:
+  pipelines:
+    ldp_kafka_clientes:
+      name: LDP_Kafka_clientes
+      catalog: ${var.pipeline_catalog}
+      target: ${var.pipeline_schema}
+      serverless: true
+      continuous: false
+      libraries:
+        - file:
+            path: ${workspace.file_path}/framework/kafka_ingest.py
+      configuration:
+        framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
+        framework.entities_dir: ${workspace.file_path}/dominios/clientes
+        framework.environment: ${var.kafka_environment}
