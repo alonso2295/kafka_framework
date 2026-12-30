@@ -36,12 +36,12 @@ Create `data_flows/bronze/domains/payments/refund.yaml`:
 # To ingest a new entity: copy this file into the domain's folder,
 # adjust the parameters and relaunch the pipeline. The framework composes
 # the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
-#   - bronze_dev.sch_stream_app_banca_raw.refund (raw staging: every message,
+#   - bronze_dev.sch_stream_app_bank_raw.refund (raw staging: every message,
 #     payload + value_binary (raw Avro bytes, BINARY) + Kafka metadata)
-#   - bronze_dev.sch_stream_app_banca.refund (deserialized records, from raw)
+#   - bronze_dev.sch_stream_app_bank.refund (deserialized records, from raw)
 #   - an append flow routing non-deserializable records (poison pills) with
 #     their payload to the domain's DLQ
-#     (dev: bronze_dev.sch_stream_app_banca.kafka_dlq_payments)
+#     (dev: bronze_dev.sch_stream_app_bank.kafka_dlq_payments)
 # =============================================================================
 
 entity: refund
@@ -75,15 +75,17 @@ pipelines are named `[dev jamd221195] LDP_Kafka_payments`).
 
 ### Step 4 — Verify
 
-- The raw staging table `bronze_dev.sch_stream_app_banca_raw.refund` exists
+- The raw staging table `bronze_dev.sch_stream_app_bank_raw.refund` exists
   (`bronze_uat` / `bronze_prod` in the other targets), with the deserialized `payload`
   struct, `value_binary` (BINARY — the raw Avro bytes) and the Kafka metadata columns.
-- The bronze streaming table `bronze_dev.sch_stream_app_banca.refund` exists, derived
-  from raw (every deserialized record, same `_ingested_at` as raw).
+- The bronze streaming table `bronze_dev.sch_stream_app_bank.refund` exists, derived
+  from raw (every deserialized record, same `_ingested_at` as raw): `payload` + Kafka
+  metadata, WITHOUT `value_binary` — the wire bytes live only in raw (recoverable by
+  joining raw on `topic`/`partition`/`offset`).
 - The topic is backfilled from `startingOffsets: earliest` (unless the entity
   overrides it) — raw is the only dataset touching Kafka.
 - Records that fail deserialization (poison pills) land in the domain's DLQ
-  (`bronze_<env>.sch_stream_app_banca.kafka_dlq_payments`) with `reason =
+  (`bronze_<env>.sch_stream_app_bank.kafka_dlq_payments`) with `reason =
   deserialization_failed` and their original bytes in `value_binary` (BINARY;
   there is no `payload` column — poison pills have NULL payload by definition).
   The DLQ table itself is created by the pipeline on its first update — nothing
@@ -151,7 +153,7 @@ environment picks its connection file automatically through `${bundle.target}`.
 ### Step 3 — uat / prod prerequisites (only if you will deploy those targets)
 
 Per environment, before the first deploy: the `bronze_<env>` catalog, the
-`sch_stream_app_banca` and `sch_stream_app_banca_raw` schemas, the `kafka_config`
+`sch_stream_app_bank` and `sch_stream_app_bank_raw` schemas, the `kafka_config`
 volume with `aiven_ca.pem` and the four UC secrets. The per-domain DLQ tables are
 created by the pipelines themselves — no manual table setup. Details in the
 *Environments, security & prerequisites* section of the [central README](../README.md)

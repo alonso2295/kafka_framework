@@ -29,11 +29,13 @@ it reads two pieces of metadata and registers the datasets dynamically at pipeli
         kafka_ingest.py  (entrypoint, library of every domain pipeline)
                            │  for each valid entity YAML it registers:
                            ▼
-  bronze_<env>.sch_stream_app_banca_raw.<entity>     (raw streaming table: EVERY
+  bronze_<env>.sch_stream_app_bank_raw.<entity>     (raw streaming table: EVERY
        │                                            message; the SINGLE Kafka
        │                                            reader of the topic)
-       ├─ deserialized ─► bronze_<env>.sch_stream_app_banca.<entity>  (streaming table)
-       └─ poison pills ─► bronze_<env>.sch_stream_app_banca.kafka_dlq_<domain>
+       ├─ deserialized ─► bronze_<env>.sch_stream_app_bank.<entity>  (streaming
+       │                                            table: payload + Kafka metadata,
+       │                                            NO value_binary)
+       └─ poison pills ─► bronze_<env>.sch_stream_app_bank.kafka_dlq_<domain>
                             (streaming table created by each pipeline:
                            deserialization_failed + value_binary BINARY)
 ```
@@ -50,12 +52,12 @@ from the Schema Registry is **skipped with a warning**; the other entities (and 
 keep ingesting. The only global requirement is a valid connection YAML.
 
 **Per-domain DLQ (technical failures only):** one streaming table per domain
-(`kafka_dlq_<domain>`, e.g. `bronze_dev.sch_stream_app_banca.kafka_dlq_payments`),
+(`kafka_dlq_<domain>`, e.g. `bronze_dev.sch_stream_app_bank.kafka_dlq_payments`),
 created by the domain's own pipeline (empty at first; the entities' append flows fill
 it — no manual setup). It stores ONLY records that could not be deserialized (poison
 pills: `reason = deserialization_failed`), with the original message bytes as BINARY
-(`value_binary`) for replay — there is no `payload` column: poison pills have a NULL
-payload by definition. Purging or replaying one domain's DLQ never
+(`value_binary`) for replay — there is no `payload` column: a poison pill carries no
+deserialized content by definition. Purging or replaying one domain's DLQ never
 interferes with another domain. Global triage: query the `kafka_dlq_*` tables (each
 row also keeps `domain_name` and `topic_name`). Business quality rules are NOT
 evaluated at bronze — they belong to the silver layer.
@@ -105,9 +107,12 @@ kafka_streams/
 ### `framework/kafka_ingest.py` — entrypoint / orchestration
 The main library of every domain pipeline. Reads the pipeline parameters, loads the
 connection YAML, validates the entities and registers, per entity, three datasets: the
-**raw staging streaming table** (`bronze_<env>.sch_stream_app_banca_raw.<entity>` — the
+**raw staging streaming table** (`bronze_<env>.sch_stream_app_bank_raw.<entity>` — the
 SINGLE Kafka reader, holding every message), the **bronze streaming table** (every
-deserialized record, derived from raw — no second Kafka read) and the **append flow to
+deserialized record, derived from raw — no second Kafka read, WITHOUT
+        `value_binary`: the wire bytes live only in raw, and the original bytes of
+        a valid record are always recoverable by joining raw on
+        `topic`/`partition`/`offset`) and the **append flow to
 the domain's DLQ** (poison pills only — failed deserialization, with the original
 bytes as BINARY). It also declares, ONCE per domain, the **DLQ streaming table itself**
 (`kafka_dlq_<domain>`, created empty by the pipeline — no manual setup). All dataset
@@ -151,12 +156,16 @@ produces the enriched source: `payload` (Avro-deserialized via `from_avro` again
 registry, PERMISSIVE mode), `key_string`, `value_binary` (BINARY — the raw Avro bytes
 exactly as consumed: the lossless wire-format message, zero transformation, directly
 replayable), `topic`, `partition`,
-`offset`, `kafka_timestamp`. Corrupt messages keep a NULL `payload` and flow to the DLQ
-instead of aborting the pipeline.
+`offset`, `kafka_timestamp`. Corrupt messages are normalized to a NULL `payload`: PERMISSIVE
+never emits SQL NULL (it emits a struct with every field NULL), so the empty record is
+collapsed to SQL NULL in the source — `payload IS NULL` is the single poison-pill
+signal — and poison pills flow to the DLQ instead of aborting the pipeline.
 
 ### `framework/kf_quality.py` — technical validity
-Minimal bronze/DLQ split: a record is technically valid when its `payload` deserialized
-(`from_avro` PERMISSIVE leaves NULL for poison pills). The DLQ `reason` is always
+Minimal bronze/DLQ split: a record is technically valid when its `payload` is NOT NULL.
+`kf_source` normalizes `from_avro` PERMISSIVE's corrupt-message signal (a struct with
+every field NULL — PERMISSIVE never emits SQL NULL, verified empirically on
+2026-12-30) to SQL NULL, so validity is a simple null check. The DLQ `reason` is always
 `deserialization_failed` — business quality rules are NOT evaluated here; they belong
 to the silver layer.
 
@@ -239,24 +248,24 @@ and validate + deploy the bundle. Full guide:
   manually). Each environment's connection file maps the logical `bronze` catalog
   to its physical name in `lakehouse.catalogs` — that mapping is the single
   environment resolution point (there are no suffixing rules anywhere else).
-- **Secrets**: 4 UC secrets per environment catalog, in schema `sch_stream_app_banca`.
+- **Secrets**: 4 UC secrets per environment catalog, in schema `sch_stream_app_bank`.
 - **Truststore**: the Aiven CA PEM lives in a UC Volume per environment
-  (`/Volumes/bronze_<env>/sch_stream_app_banca/kafka_config/aiven_ca.pem`).
-- **Raw staging schema**: `bronze_<env>.sch_stream_app_banca_raw`, created manually per
+  (`/Volumes/bronze_<env>/sch_stream_app_bank/kafka_config/aiven_ca.pem`).
+- **Raw staging schema**: `bronze_<env>.sch_stream_app_bank_raw`, created manually per
   environment (`dev` already exists). Holds the framework's `raw_<entity>` tables — the
   single Kafka reader per entity. Internal to the framework: consumers read the bronze
   tables; grant the raw schema only to data engineering.
-- **Per-domain DLQ (technical failures only)**: `bronze_<env>.sch_stream_app_banca.
+- **Per-domain DLQ (technical failures only)**: `bronze_<env>.sch_stream_app_bank.
   kafka_dlq_<domain>` — a streaming table CREATED by each domain pipeline on its
   first update, so there is no manual DLQ prerequisite per environment. Columns:
   `domain_name`, `topic_name`, `key_string`, `value_binary` (BINARY — the original
-  bytes for replay; no `payload` column: poison pills have NULL payload by
+  bytes for replay; no `payload` column: poison pills carry no deserialized content by
   definition), `partition`, `offset`, `kafka_timestamp`, `reason` (always
   `deserialization_failed`), `_ingested_at`. Business quality rules live in the
   silver layer (future).
 - **Before deploying uat/prod** (see the REQUIREMENT note in their connection files):
-  create the `bronze_uat` / `bronze_prod` catalog, schemas `sch_stream_app_banca` and
-  `sch_stream_app_banca_raw`, volume `kafka_config` with `aiven_ca.pem`, and the 4 UC
+  create the `bronze_uat` / `bronze_prod` catalog, schemas `sch_stream_app_bank` and
+  `sch_stream_app_bank_raw`, volume `kafka_config` with `aiven_ca.pem`, and the 4 UC
   secrets.
 
 ## Deploying & running

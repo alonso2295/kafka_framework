@@ -45,8 +45,9 @@ _LOGGER = logging.getLogger(f"kafka_ingest_framework.{DOMAIN}")
 # ----------------------------------------------------------------------------
 def register_entity(conn: dict, entity: dict, tables: dict) -> None:
     """Registers the entity's raw staging table (the SINGLE Kafka reader), its
-    bronze streaming table (derived from raw: every deserializable record)
-    and its flow to the domain's DLQ (poison pills only — records whose payload
+    bronze streaming table (derived from raw: every deserializable record,
+    WITHOUT value_binary — the wire bytes live only in raw) and its flow to
+    the domain's DLQ (poison pills only — records whose payload
     could not be deserialized; also derived from raw). 'tables' carries the
     EFFECTIVE names composed and collision-checked by validate_entity:
     registration and validation share the exact same names."""
@@ -72,26 +73,46 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
         )
 
     # BRONZE: every deserializable record, derived from raw (no second Kafka
-    # reader). Business quality rules are NOT evaluated here — silver's job.
+    # reader). value_binary is EXCLUDED: the wire bytes already live in raw
+    # (the single source of fidelity — replay/triage read raw) and payload IS
+    # their deserialized content. Kafka metadata stays for traceability: the
+    # original bytes of a valid record are always recoverable by joining raw
+    # on topic/partition/offset. Business quality rules are NOT evaluated
+    # here — silver's job.
     @dp.table(
         name=bronze_table,
         comment=(
             f"Bronze for entity {entity_name}: successfully deserialized records "
-            f"from topic {topic} (deserialized payload, raw message bytes as "
-            f"BINARY, Kafka metadata), filtered from {raw_table}."
+            f"from topic {topic} (deserialized payload + Kafka metadata, NO "
+            f"value_binary — the wire bytes live only in {raw_table}), "
+            f"filtered from {raw_table}."
         ),
     )
     def bronze_entity() -> DataFrame:
         return (
             spark.readStream.table(raw_table)
             .filter(valid_condition())
-            .select(F.col("*"))  # keeps raw's _ingested_at (arrival time)
+            # Bronze's EXPLICIT contract: payload + Kafka metadata. value_binary
+            # is deliberately NOT selected — the wire bytes live only in raw.
+            # New raw columns do NOT drift into bronze: they are added here on
+            # purpose (one line) when the bronze contract should grow.
+            .select(
+                "payload",
+                "key_string",
+                "topic",
+                "partition",
+                "offset",
+                "kafka_timestamp",
+                "_ingested_at",  # arrival time, kept from raw
+            )
         )
 
-    # DLQ: poison pills only (records whose payload could not be deserialized),
-    # also derived from raw — technical failures, NOT business rules (silver's
-    # job). value_binary carries the original wire-format bytes: each DLQ row
-    # keeps the message for triage and replay.
+    # DLQ: poison pills only (records that failed deserialization — kf_source
+    # normalizes PERMISSIVE's all-NULL-fields struct to a NULL payload, so a
+    # poison pill is a record with payload IS NULL), also derived from raw —
+    # technical failures, NOT business rules (silver's job). value_binary
+    # carries the original wire-format bytes: each DLQ row keeps the message
+    # for triage and replay.
     @dp.append_flow(
         target=_DLQ_TABLE,
         name=f"dlq_{entity_name}",
@@ -109,10 +130,11 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
                 F.lit(DOMAIN).alias("domain_name"),
                 F.lit(topic).alias("topic_name"),
                 F.col("key_string"),
-                # value_binary (BINARY) IS the original message: payload is NULL
-                # for poison pills by definition (that is why they are here),
-                # so there is no deserialized payload to store — replay
-                # recovers the record from the raw bytes.
+                # value_binary (BINARY) IS the original message: a poison
+                # pill has no deserialized content (from_avro PERMISSIVE emits
+                # an all-NULL-fields struct, never SQL NULL — kf_source
+                # normalizes it to a NULL payload), so there is no payload to
+                # store — replay recovers the record from the raw bytes.
                 F.col("value_binary"),
                 F.col("partition"),
                 F.col("offset"),
@@ -129,7 +151,7 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
 _connection = load_yaml(CONNECTION_FILE)
 
 # Effective 3-part name of the domain's DLQ, from the lakehouse block
-# (e.g. bronze_dev.sch_stream_app_banca.kafka_dlq_payments).
+# (e.g. bronze_dev.sch_stream_app_bank.kafka_dlq_payments).
 _DLQ_TABLE = resolve_dlq(_connection, DOMAIN)
 
 _VALID_ENTITIES = collect_valid_entities(_connection, ENTITIES_GLOB, _LOGGER)
@@ -140,7 +162,7 @@ if not _VALID_ENTITIES:
     )
 
 # The domain's DLQ: empty streaming table owned by this pipeline (3-part
-# name from the lakehouse block: e.g. bronze_dev.sch_stream_app_banca.
+# name from the lakehouse block: e.g. bronze_dev.sch_stream_app_bank.
 # kafka_dlq_payments). The dlq_<entity> flows registered above append into
 # it; table and flows are created idempotently on every update.
 dp.create_streaming_table(

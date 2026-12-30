@@ -6,8 +6,10 @@ from pyspark.sql import functions as F
 
 
 def valid_condition():
-    """Technically valid record: its payload deserialized successfully
-    (from_avro PERMISSIVE leaves payload NULL for poison pills).
+    """Technically valid record: its payload deserialized to actual content
+    (kf_source normalizes from_avro PERMISSIVE's all-NULL-fields struct — the
+    corrupt-message signal, since PERMISSIVE never emits SQL NULL — to a NULL
+    payload, so a poison pill is simply a record with payload IS NULL).
     Business quality rules are NOT evaluated here — silver's responsibility."""
     return F.col("payload").isNotNull()
 

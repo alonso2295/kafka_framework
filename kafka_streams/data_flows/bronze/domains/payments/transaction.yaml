@@ -3,21 +3,22 @@
 # To ingest a new entity: copy this file into the domain's folder,
 # adjust the parameters and relaunch the pipeline. The framework composes
 # the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
-#   - bronze_dev.sch_stream_app_banca_raw.transaction (raw staging: every message,
+#   - bronze_dev.sch_stream_app_bank_raw.transaction (raw staging: every message,
 #     payload + value_binary (raw Avro bytes, BINARY) + Kafka metadata)
-#   - bronze_dev.sch_stream_app_banca.transaction (deserialized records, from raw)
+#   - bronze_dev.sch_stream_app_bank.transaction (deserialized records, from
+#     raw; payload + Kafka metadata, no value_binary — the bytes live only in raw)
 #   - an append flow routing non-deserializable records (poison pills) with
 #     their payload to the domain's DLQ
-#     (dev: bronze_dev.sch_stream_app_banca.kafka_dlq_payments)
+#     (dev: bronze_dev.sch_stream_app_bank.kafka_dlq_payments)
 # =============================================================================
 
-entity: transaction
+entity: payments_transaction
 topic: payments.transaction
 schema_subject: payments.transaction-value
 
 # Table placement is composed from the connection YAML's lakehouse block:
-# bronze_dev.sch_stream_app_banca_raw.transaction (raw) and
-# bronze_dev.sch_stream_app_banca.transaction (bronze). Optional per-entity
+# bronze_dev.sch_stream_app_bank_raw.transaction (raw) and
+# bronze_dev.sch_stream_app_bank.transaction (bronze). Optional per-entity
 # overrides: catalog, schema, raw_schema, table (table defaults to entity).
 
 # Optional: overrides the kafka_connection.yaml defaults

@@ -24,8 +24,11 @@ def enriched_source(conn: dict, entity: dict) -> DataFrame:
     """Enriched source: deserialized payload (Avro/Schema Registry) + the raw
     message bytes as BINARY (lossless wire format: the exact Avro bytes as
     consumed, directly usable for replay/reprocessing — no base64 layer)
-    + Kafka metadata. Corrupt messages are left with a NULL payload (PERMISSIVE mode)."""
-    return (
+    + Kafka metadata. Corrupt messages are normalized to a NULL payload:
+    from_avro PERMISSIVE never emits SQL NULL — it emits a struct with EVERY
+    field NULL — so the empty record is collapsed to SQL NULL right here (the
+    single normalization point: downstream, payload IS NULL == poison pill)."""
+    source = (
         read_topic(conn, entity)
         .select(
             from_avro(
@@ -43,4 +46,13 @@ def enriched_source(conn: dict, entity: dict) -> DataFrame:
             F.col("offset"),
             F.col("timestamp").alias("kafka_timestamp"),
         )
+    )
+    # PERMISSIVE normalization: a record that failed to deserialize comes out
+    # as a struct with every field NULL (never SQL NULL); collapse it to SQL
+    # NULL so that 'payload IS NULL' is the single poison-pill signal. A valid
+    # record always keeps its struct (to_json is never '{}' for it: a record
+    # with every field NULL is treated as empty = failed deserialization).
+    return source.withColumn(
+        "payload",
+        F.when(F.to_json(F.col("payload")) != F.lit("{}"), F.col("payload")),
     )
