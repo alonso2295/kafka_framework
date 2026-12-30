@@ -44,6 +44,8 @@ schema_registry:
   schema_evolution_mode: "none"
 
 framework:
-  # Plantilla de la tabla DLQ del dominio (admite nombre calificado y el marcador {domain}).
-  # Cada pipeline (dominio) necesita su propia DLQ: una streaming table pertenece a un solo pipeline.
-  dlq_table: bronze.sch_stream_app_banca.bronze_dlq_{domain}
+  # DLQ compartida del ambiente (tabla Delta creada manualmente; los pipelines solo
+  # insertan via sink Delta). El framework aplica el sufijo de ambiente al catalogo:
+  # con framework.environment=dev -> bronze_dev.sch_stream_app_banca.kafka_dlq
+  # (bronze_uat / bronze_prod para los demas ambientes).
+  dlq_table: bronze.sch_stream_app_banca.kafka_dlq
