@@ -1,16 +1,6 @@
-"""
-Adapter for the external Kafka ecosystem (Aiven + Karapace Schema Registry).
-
-The only module that talks to the world outside the framework:
-  - Credential resolution: Unity Catalog secrets (catalog.schema.secret, where
-    the catalog suffix defines the environment), classic Databricks Secrets
-    scopes, or literals from the connection YAML (compatibility).
-  - Kafka connection options (SASL_SSL + PLAIN, CA PEM) and Avro deserialization
-    options against the Schema Registry.
-  - Schema Registry REST client (pre-validation of entity subjects).
-
-If anything changes in Aiven, Karapace or the secrets policy, this is the file to touch.
-"""
+"""Adapter for the external Kafka ecosystem (Aiven + Karapace): credentials,
+Kafka/Schema Registry options and the registry REST client.
+See README.md for the full framework documentation."""
 
 import requests
 

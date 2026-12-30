@@ -1,14 +1,13 @@
-# pagos domain: SDP pipeline that reuses the generic core and the bundle's
-# shared connection. Entities in dominios/pagos/*.yaml.
+# customers domain: SDP pipeline that reuses the generic core and the bundle's
+# shared connection. Entities in domains/customers/*.yaml.
 resources:
   pipelines:
-    ldp_kafka_pagos:
-      name: LDP_Kafka_pagos
+    ldp_kafka_customers:
+      name: LDP_Kafka_customers
       catalog: ${var.pipeline_catalog}
       target: ${var.pipeline_schema}
       serverless: true
       continuous: false
-      root_path: ${workspace.file_path}/data_flows
       libraries:
         - file:
             path: ${workspace.file_path}/framework/kafka_ingest.py
@@ -24,5 +23,5 @@ resources:
             path: ${workspace.file_path}/framework/kf_runtime.py
       configuration:
         framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
-        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/dominios/pagos
+        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/domains/customers
         framework.environment: ${var.kafka_environment}

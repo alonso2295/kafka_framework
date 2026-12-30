@@ -1,9 +1,9 @@
-# clientes domain: SDP pipeline that reuses the generic core and the bundle's
-# shared connection. Entities in dominios/clientes/*.yaml.
+# payments domain: SDP pipeline that reuses the generic core and the bundle's
+# shared connection. Entities in domains/payments/*.yaml.
 resources:
   pipelines:
-    ldp_kafka_clientes:
-      name: LDP_Kafka_clientes
+    ldp_kafka_payments:
+      name: LDP_Kafka_payments
       catalog: ${var.pipeline_catalog}
       target: ${var.pipeline_schema}
       serverless: true
@@ -23,5 +23,5 @@ resources:
             path: ${workspace.file_path}/framework/kf_runtime.py
       configuration:
         framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
-        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/dominios/clientes
+        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/domains/payments
         framework.environment: ${var.kafka_environment}

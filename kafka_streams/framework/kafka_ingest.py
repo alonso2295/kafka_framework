@@ -1,53 +1,6 @@
-"""
-Entrypoint of the metadata-driven ingestion framework: Kafka (Aiven, Avro +
-Schema Registry) -> Lakehouse. This file is the main library of each domain
-pipeline and ONLY ORCHESTRATES; the logic lives in cohesive modules (same
-folder):
-
-  kf_config.py      Pipeline parameters, YAML loading, environment suffix and
-                    fault-tolerant entity validation.
-  kf_connection.py  Adapter for the external Kafka ecosystem: UC secrets /
-                    classic scopes / literals, Kafka options (SASL_SSL + PLAIN)
-                    and Schema Registry options, registry REST client.
-  kf_source.py      Topic read (streaming) and enriched source with Avro
-                    deserialization (from_avro, PERMISSIVE mode).
-  kf_quality.py     Valid-record condition and DLQ reason.
-  kf_runtime.py     Registry of the pipeline sessions (spark / dbutils),
-                    injected by SDP only into the main source file.
-
-The framework contains no paths or parameters of any specific project: any
-domain ETL pipeline reuses it as-is and is configured through pipeline
-parameters (Settings -> Configuration):
-
-  framework.connection_file  -> path to kafka_connection_<environment>.yaml
-                                (Kafka connection, Schema Registry and framework.dlq_table)
-  framework.entities_dir     -> folder with the domain's entity YAMLs
-                                (its name defines the domain)
-  framework.environment      -> optional environment suffix (dev | uat | prod), injected
-                                by the bundle (${bundle.target}) or the pipeline
-                                configuration; it is suffixed to the catalog of each
-                                bronze_table and the DLQ when the name is qualified:
-                                bronze.sch.t -> bronze_dev.sch.t. Empty = no suffix.
-
-With that, the pipeline automatically generates:
-  - One bronze streaming table per entity (bronze_table from the YAML, qualified
-    catalog.schema.table names supported): deserialized payload + value_binary + Kafka metadata.
-  - The shared DLQ (framework.dlq_table + environment suffix): a Delta table created
-    manually per environment; the pipelines only insert via a Delta sink, with domain_name
-    for per-domain triage.
-
-Recipe for a new domain (new ETL pipeline):
-  1. Create data_flows/bronze/dominios/<domain>/ with one YAML per entity (entity,
-     topic, schema_subject, bronze_table; options and expectations optional).
-  2. Add the framework/ libraries to the pipeline (kafka_ingest.py plus the
-     kf_*.py modules, all from the same folder so they can import each other).
-  3. Configure framework.connection_file, framework.entities_dir and (optional)
-     framework.environment, and launch.
-
-Fault tolerance: an entity with a malformed YAML, invalid fields or a subject
-missing from the Schema Registry is skipped with a warning; the other entities
-(and the DLQ) keep working. The only global requirement is a valid connection YAML.
-"""
+"""Entrypoint of the metadata-driven Kafka -> Lakehouse ingestion framework:
+orchestration and dynamic dataset registration only; all logic lives in the
+kf_* modules. See README.md for the full framework documentation."""
 
 import logging
 import os
@@ -105,7 +58,7 @@ def register_entity(conn: dict, entity: dict) -> None:
         name=bronze_table,
         comment=(
             f"Bronze for entity {entity_name}: Avro message deserialized (payload) "
-            f"and binary message as string (value_binary) from topic {topic}."
+            f"and binary message as base64 (value_binary) from topic {topic}."
         ),
     )
     def bronze_entity() -> DataFrame:

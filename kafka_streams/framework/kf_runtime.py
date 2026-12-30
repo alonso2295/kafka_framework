@@ -1,12 +1,6 @@
-"""
-Pipeline runtime: spark and dbutils registry.
-
-SDP injects the spark and dbutils globals ONLY into the main source file of
-each pipeline (kafka_ingest.py); imported modules do not receive them. The
-entrypoint registers them here with init() before using the framework, and the
-rest of the modules access them via kf_runtime.spark / kf_runtime.dbutils at
-call time (never at import time, to avoid capturing references before init).
-"""
+"""Pipeline session registry. SDP injects the spark/dbutils globals only into the
+main source file (kafka_ingest.py); imported modules access them through this
+registry at call time, never at import time. See README.md for details."""
 
 spark = None
 dbutils = None

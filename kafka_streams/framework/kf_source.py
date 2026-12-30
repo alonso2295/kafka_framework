@@ -1,8 +1,5 @@
-"""
-Kafka read source of the framework: the topic as a stream + the Avro payload
-deserialized against the Schema Registry (PERMISSIVE mode: corrupt messages
-are left with a NULL payload and routed to the DLQ instead of aborting the flow).
-"""
+"""Streaming Kafka source: topic read and Avro deserialization against the
+Schema Registry (PERMISSIVE mode). See README.md for the full framework documentation."""
 
 from pyspark.sql import functions as F
 from pyspark.sql.dataframe import DataFrame
@@ -24,7 +21,8 @@ def read_topic(conn: dict, entity: dict) -> DataFrame:
 
 
 def enriched_source(conn: dict, entity: dict) -> DataFrame:
-    """Enriched source: deserialized payload (Avro/Schema Registry) + the binary as a string
+    """Enriched source: deserialized payload (Avro/Schema Registry) + the binary message
+    as base64 (lossless: the original Avro bytes can be recovered for replay/reprocessing)
     + Kafka metadata. Corrupt messages are left with a NULL payload (PERMISSIVE mode)."""
     return (
         read_topic(conn, entity)
@@ -36,7 +34,7 @@ def enriched_source(conn: dict, entity: dict) -> DataFrame:
                 options=schema_registry_options(conn),
             ).alias("payload"),
             F.col("key").cast("string").alias("key_string"),
-            F.col("value").cast("string").alias("value_binary"),
+            F.base64(F.col("value")).alias("value_binary"),
             F.col("topic"),
             F.col("partition"),
             F.col("offset"),

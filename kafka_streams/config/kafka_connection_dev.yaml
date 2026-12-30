@@ -8,7 +8,7 @@
 # reads this file at startup.
 # =============================================================================
 kafka:
-  bootstrap_servers: "kafka-utec-pe-01-utec-data.b.aivencloud.com:28780"
+  bootstrap_servers: "kafka-24bc77-poc-kafka-stream.k.aivencloud.com:25842"
   security_protocol: "SASL_SSL"     # TLS + SASL (Aiven)
   sasl_mechanism: "PLAIN"
   # Credentials as UNITY CATALOG SECRETS (catalog.schema.secret).
@@ -30,7 +30,7 @@ kafka:
 
 schema_registry:
   # Karapace (Confluent-compatible API). Uses a public certificate: no extra CA needed.
-  url: "https://kafka-utec-pe-01-utec-data.b.aivencloud.com:28772"
+  url: "https://kafka-24bc77-poc-kafka-stream.k.aivencloud.com:25834"
   # Credentials as UC secrets (same names across all environments).
   secret_catalog: "bronze_dev"
   secret_schema: "sch_stream_app_banca"

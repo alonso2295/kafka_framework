@@ -7,8 +7,11 @@ tables to Unity Catalog. One generic core, zero per-project code: an entire doma
 pipeline is pure **YAML metadata**.
 
 The project is a **Declarative Automation Bundle (DAB)** with `dev` / `uat` / `prod`
-targets and two domain pipelines (`pagos`, `clientes`) that share the same core,
+targets and two domain pipelines (`payments`, `customers`) that share the same core,
 the same connection files and the same shared DLQ.
+
+How-to guides: [ingest a new topic](docs/adding_topics_and_pipelines.md) ·
+[create a new pipeline](docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
 
 ---
 
@@ -20,7 +23,7 @@ it reads two pieces of metadata and registers the datasets dynamically at pipeli
 
 ```
   Kafka cluster (Aiven, SASL_SSL/PLAIN)          Schema Registry (Karapace)
-        │  topic banco.<entity>                        │ Avro schema per subject
+        │  topic <domain>.<entity>                     │ Avro schema per subject
         └──────────────────┬───────────────────────────┘
                            ▼
         kafka_ingest.py  (entrypoint, library of every domain pipeline)
@@ -56,6 +59,8 @@ to it through its own local Delta sink, tagging each row with `domain_name` for 
 kafka_streams/
 ├── databricks.yml                          # DAB definition: variables + dev/uat/prod targets
 ├── README.md
+├── docs/
+│   └── adding_topics_and_pipelines.md      # how-to guides: new topic, new pipeline
 ├── config/                                 # ONE connection file PER environment
 │   ├── kafka_connection_dev.yaml
 │   ├── kafka_connection_uat.yaml
@@ -68,17 +73,20 @@ kafka_streams/
 │   ├── kf_quality.py                       # valid-record condition + DLQ reason
 │   └── kf_runtime.py                       # spark/dbutils session registry
 ├── resources/                              # DAB resources: ONE pipeline per domain
-│   ├── ldp_kafka_pagos.pipelines.yml
-│   └── ldp_kafka_clientes.pipelines.yml
+│   ├── ldp_kafka_payments.pipelines.yml
+│   └── ldp_kafka_customers.pipelines.yml
 └── data_flows/
-    └── bronze/
-        └── dominios/                       # ONE folder PER domain, entity YAMLs inside
-            ├── pagos/
-            │   ├── pagos.yaml
-            │   └── transacciones_tarjeta.yaml
-            └── clientes/
-                ├── asegurados.yaml
-                └── beneficiarios.yaml      # PENDING: topic not created yet (skipped with warning)
+    ├── bronze/
+    │   ├── domains/                        # ONE folder PER domain, entity YAMLs inside
+    │   │   ├── payments/
+    │   │   │   ├── payment.yaml
+    │   │   │   └── transaction.yaml
+    │   │   └── customers/
+    │   │       └── customer.yaml
+    │   └── generators/                     # dev helpers: dummy-data producers for testing
+    │       └── dummy_data_customers.ipynb
+    └── silver/                             # placeholder for the silver layer (not implemented yet)
+        └── domains/
 ```
 
 ---
@@ -135,7 +143,7 @@ pipeline; imported modules do not receive them. The entrypoint calls
 
 ## Entity YAML — ingest a topic by writing metadata only
 
-Each YAML inside `data_flows/bronze/dominios/<domain>/` describes one Kafka topic:
+Each YAML inside `data_flows/bronze/domains/<domain>/` describes one Kafka topic:
 
 | Field | Required | Meaning |
 | --- | --- | --- |
@@ -147,11 +155,11 @@ Each YAML inside `data_flows/bronze/dominios/<domain>/` describes one Kafka topi
 | `expectations` | — | Quality rules: `name -> SQL expression` over the `payload` column. Failed rows go to the DLQ with the expectation names as `reason`. |
 
 \* Validated against the registry at pipeline start: a missing subject skips the entity
-with a warning (see `beneficiarios.yaml` for a live example of this pending state).
+with a warning, and the entity activates on a later restart once the subject
+is registered.
 
-Current entities: `pagos` and `transacciones_tarjeta` (domain `pagos`), `asegurados`
-(domain `clientes` — note its subject was registered WITHOUT the `-value` suffix), and
-`beneficiarios` (domain `clientes`, pending topic creation).
+Current entities: `payment` and `transaction` (domain `payments`) and `customer`
+(domain `customers`); all subjects follow the `<topic>-value` convention.
 
 ---
 
@@ -175,52 +183,19 @@ environment (`kafka_username`, `kafka_password`, `schema_registry_username`,
 
 ---
 
-## Example — ingest a new topic into the `pagos` domain
+## Quick reference — adding topics & pipelines
 
-1. Create `data_flows/bronze/dominios/pagos/prestamos.yaml`:
+**Ingest a new topic into an existing domain** (e.g. `refund` in `payments`): copy an
+entity YAML into the domain's folder, adjust `entity`, `topic`, `schema_subject` and
+`bronze_table`, and restart the pipeline — the framework picks it up on the next update,
+no code or library changes. Full guide:
+[docs/adding_topics_and_pipelines.md](docs/adding_topics_and_pipelines.md).
 
-```yaml
-# =============================================================================
-# Entity: prestamos (pagos domain — LDP_Kafka_pagos pipeline)
-# To ingest a new entity: copy this file into the domain's folder,
-# adjust the parameters and relaunch the pipeline. The framework generates:
-#   - bronze.sch_stream_app_banca.prestamos (deserialized payload + value_binary + Kafka metadata)
-#   - dlq_prestamos flow to the environment's shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
-# =============================================================================
-
-entity: prestamos
-topic: banco.prestamos
-schema_subject: banco.prestamos-value
-bronze_table: bronze.sch_stream_app_banca.prestamos
-
-# Optional: overrides the kafka_connection.yaml defaults
-options:
-  maxOffsetsPerTrigger: "20000"
-
-# Optional: quality expectations (SQL expressions over the payload column).
-# Rows that DO NOT comply go to the DLQ with the name of the failed expectation.
-expectations:
-  prestamo_id_presente: "payload.prestamo_id IS NOT NULL"
-  monto_valido: "payload.monto >= 0"
-```
-
-2. Restart the domain pipeline (no code changes, no library changes).
-
-The framework will automatically:
-- register the bronze streaming table `bronze_dev.sch_stream_app_banca.prestamos`
-  (in dev; `bronze_uat` / `bronze_prod` in the other targets),
-- backfill the topic from `startingOffsets: earliest`,
-- route rows that fail deserialization or the expectations to the shared DLQ with a reason.
-
-If the topic or its subject do not exist yet, the entity is skipped with a warning and
-picked up on a later restart once they exist — nothing else to do.
-
-### Adding a whole new domain
-1. Create `data_flows/bronze/dominios/<domain>/` with one YAML per entity.
-2. Copy a resource file in `resources/` (e.g. `ldp_kafka_<domain>.pipelines.yml`) listing
-   the 6 framework libraries and the three `framework.*` parameters.
-3. Deploy the bundle (or create the standalone pipeline with the same libraries and
-   configuration) and launch it.
+**Create a new pipeline (new domain)** (e.g. `loans`): create
+`data_flows/bronze/domains/loans/` with one entity YAML per topic, copy
+`resources/ldp_kafka_payments.pipelines.yml` as `resources/ldp_kafka_loans.pipelines.yml`,
+and validate + deploy the bundle. Full guide:
+[docs/adding_topics_and_pipelines.md](docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
 
 ---
 
@@ -247,9 +222,10 @@ databricks bundle deploy  --target dev
 ```
 
 In the workspace UI: **Deployments** panel → deploy with the rocket 🚀, run a pipeline
-by hovering it and clicking **Run**. The dev pipelines (`LDP_Kafka_pagos`,
-`LDP_Kafka_clientes`) are triggered updates (not continuous); each update reads the
-entity YAMLs fresh, so adding an entity only needs a restart.
+by hovering it and clicking **Run**. The domain pipelines (`LDP_Kafka_payments`,
+`LDP_Kafka_customers` — prefixed `[dev jamd221195]` in the dev target) are triggered
+updates (not continuous); each update reads the entity YAMLs fresh, so adding an entity
+only needs a restart.
 
 ## Documentation
 

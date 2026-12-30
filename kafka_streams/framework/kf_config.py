@@ -1,12 +1,6 @@
-"""
-Configuration and metadata validation for the framework.
-
-Everything that is a parameter, YAML or validation rule — without registering datasets:
-  - Pipeline parameters (framework.connection_file, framework.entities_dir).
-  - YAML loading (connection and entities).
-  - Environment suffix for qualified tables (bronze.s.t -> bronze_<env>.s.t).
-  - Fault-tolerant entity validation (invalid ones are skipped; the rest continue).
-"""
+"""Configuration and metadata validation for the framework: pipeline parameters,
+YAML loading, environment suffix and fault-tolerant entity validation.
+See README.md for the full framework documentation."""
 
 import glob
 import re

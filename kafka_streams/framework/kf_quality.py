@@ -1,7 +1,5 @@
-"""
-Data quality for the framework: the valid-record condition and the discard
-reason for the shared DLQ (deserialization_failed or failed expectations).
-"""
+"""Data quality for the framework: valid-record condition and DLQ reason.
+See README.md for the full framework documentation."""
 
 from pyspark.sql import functions as F
 
