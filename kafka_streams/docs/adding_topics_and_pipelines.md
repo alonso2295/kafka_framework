@@ -34,9 +34,11 @@ Create `data_flows/bronze/domains/payments/refund.yaml`:
 # Entity: refund (payments domain — LDP_Kafka_payments pipeline)
 # To ingest a new entity: copy this file into the domain's folder,
 # adjust the parameters and relaunch the pipeline. The framework generates:
-#   - bronze.sch_stream_app_banca.refund (deserialized payload + value_binary + Kafka metadata)
-#   - an append flow routing failed rows to the environment's shared DLQ
-#     (bronze_<env>.sch_stream_app_banca.kafka_dlq)
+#   - bronze.sch_stream_app_banca_raw.refund (raw staging: every message,
+#     payload + base64 value_binary + Kafka metadata)
+#   - bronze.sch_stream_app_banca.refund (deserialized records, from raw)
+#   - an append flow routing non-deserializable records (poison pills) with
+#     their payload to the shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
 # =============================================================================
 
 entity: refund
@@ -48,11 +50,9 @@ bronze_table: bronze.sch_stream_app_banca.refund
 options:
   maxOffsetsPerTrigger: "20000"
 
-# Optional: quality expectations (SQL expressions over the payload column).
-# Rows that DO NOT comply go to the DLQ with the name of the failed expectation.
-expectations:
-  refund_id_present: "payload.refund_id IS NOT NULL"
-  amount_valid: "payload.amount >= 0"
+# Quality note: business rules are NOT evaluated at bronze — the DLQ only
+# receives records that fail deserialization. Business quality rules will
+# live in the silver layer (not implemented yet).
 ```
 
 Full field reference: the *Entity YAML* section in the [central README](../README.md).
@@ -73,20 +73,22 @@ pipelines are named `[dev jamd221195] LDP_Kafka_payments`).
 
 ### Step 4 — Verify
 
-- The bronze streaming table `bronze_dev.sch_stream_app_banca.refund` exists
+- The raw staging table `bronze_dev.sch_stream_app_banca_raw.refund` exists
   (`bronze_uat` / `bronze_prod` in the other targets), with the deserialized `payload`
-  struct, `value_binary` and the Kafka metadata columns.
+  struct, `value_binary` (base64) and the Kafka metadata columns.
+- The bronze streaming table `bronze_dev.sch_stream_app_banca.refund` exists, derived
+  from raw (every deserialized record, same `_ingested_at` as raw).
 - The topic is backfilled from `startingOffsets: earliest` (unless the entity
-  overrides it).
-- Rows that fail deserialization or the expectations land in the shared DLQ
-  (`bronze_<env>.sch_stream_app_banca.kafka_dlq`) with a `reason`.
+  overrides it) — raw is the only dataset touching Kafka.
+- Records that fail deserialization (poison pills) land in the shared DLQ
+  (`bronze_<env>.sch_stream_app_banca.kafka_dlq`) with `reason =
+  deserialization_failed` and their `payload`.
 
 ### Troubleshooting
 
 | Symptom | Cause / fix |
 | --- | --- |
 | `Skipping entity ...` warning at pipeline start | Malformed YAML, invalid identifier, duplicate `bronze_table`, or subject not in the registry — read the warning message. A missing subject alone is not an error: the entity activates on a later restart. |
-| Entity rejected when `expectations:` holds only comments | YAML parses the section as `None` and validation rejects the entity. Use `expectations: {}` or remove the key entirely. |
 | `RuntimeError: domain '<domain>' has no valid entities` | No entity YAML passed validation — fix at least one entity and restart. |
 
 ---
@@ -143,8 +145,9 @@ environment picks its connection file automatically through `${bundle.target}`.
 ### Step 3 — uat / prod prerequisites (only if you will deploy those targets)
 
 Per environment, before the first deploy: the `bronze_<env>` catalog, the
-`sch_stream_app_banca` schema, the `kafka_config` volume with `aiven_ca.pem`, the four
-UC secrets and the shared DLQ table. Details in the *Environments, security &
+`sch_stream_app_banca` and `sch_stream_app_banca_raw` schemas, the `kafka_config`
+volume with `aiven_ca.pem`, the four UC secrets and the shared DLQ table (including
+its `payload VARIANT` column). Details in the *Environments, security &
 prerequisites* section of the [central README](../README.md) and in the REQUIREMENT
 note at the top of each `config/kafka_connection_<env>.yaml`. `dev` is already set up.
 

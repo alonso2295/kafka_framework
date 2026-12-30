@@ -29,7 +29,9 @@ DOMAIN = os.path.basename(ENTITIES_DIR.rstrip("/"))
 ENTITIES_GLOB = f"{ENTITIES_DIR}/*.yaml"
 
 # Optional environment (dev | uat | prod): suffixed to the catalog of each
-# bronze_table and the DLQ when the name is qualified (bronze.s.t -> bronze_<env>.s.t).
+# bronze_table / raw_table override from the SHARED entity YAMLs when the name
+# is qualified (bronze.s.t -> bronze_<env>.s.t). The per-environment connection
+# YAML already carries final values (raw_schema, dlq_table, secret_catalog).
 # Injected from the pipeline configuration or from the bundle target
 # (framework.environment: ${bundle.target}); absent or empty = no suffix.
 ENV_SUFFIX = spark.conf.get("framework.environment", "")
@@ -37,11 +39,13 @@ ENV_SUFFIX = spark.conf.get("framework.environment", "")
 _LOGGER = logging.getLogger(f"kafka_ingest_framework.{DOMAIN}")
 
 # Local Delta sink to the environment's SHARED DLQ: a Delta table created
-# manually (bronze_dev / bronze_uat / bronze_prod.sch_stream_app_banca.kafka_dlq,
-# per framework.dlq_table + framework.environment). The pipelines do NOT own
-# the table: they only insert with append_flow.
-# Schema: domain_name, topic_name, key_string, value_binary (base64), partition,
-# offset, kafka_timestamp, reason, _ingested_at.
+# manually per environment (bronze_dev / bronze_uat / bronze_prod
+# .sch_stream_app_banca.kafka_dlq, per framework.dlq_table — a FINAL value in
+# the per-environment connection YAML). The pipelines do NOT own the table:
+# they only insert with append_flow.
+# Schema: domain_name, topic_name, key_string, value_binary (base64), payload
+# (VARIANT — the original message for triage and replay), partition, offset,
+# kafka_timestamp, reason (always deserialization_failed), _ingested_at.
 _DLQ_SINK_NAME = "kafka_dlq_sink"
 
 
@@ -49,47 +53,84 @@ _DLQ_SINK_NAME = "kafka_dlq_sink"
 # Dynamic dataset registration per entity
 # ----------------------------------------------------------------------------
 def register_entity(conn: dict, entity: dict) -> None:
-    """Registers the entity's bronze streaming table and its flow to the shared DLQ."""
+    """Registers the entity's raw staging table (the SINGLE Kafka reader), its
+    bronze streaming table (derived from raw: every deserializable record)
+    and its flow to the shared DLQ (poison pills only — records whose payload
+    could not be deserialized; also derived from raw)."""
     entity_name = entity["entity"]
     topic = entity["topic"]
     bronze_table = apply_env(entity.get("bronze_table", f"bronze_{entity_name}"), ENV_SUFFIX)
+    # Default: raw schema (already env-suffixed) + entity name. An explicit
+    # raw_table override in the YAML is a TEMPLATE like bronze_table: apply_env
+    # suffixes its catalog exactly once (never both — no double suffix).
+    raw_table = (
+        apply_env(entity["raw_table"], ENV_SUFFIX)
+        if "raw_table" in entity
+        else f"{_RAW_SCHEMA}.{entity_name}"
+    )
 
+    # RAW: every message from the topic — deserialized payload, base64 bytes,
+    # Kafka metadata — materialized ONCE. The topic is consumed here and only here.
+    @dp.table(
+        name=raw_table,
+        comment=(
+            f"Raw staging for entity {entity_name}: every message from topic {topic} "
+            "(deserialized payload, binary message as base64, Kafka metadata, "
+            "_ingested_at). Internal to the framework: consumers read the bronze table."
+        ),
+    )
+    def raw_entity() -> DataFrame:
+        return enriched_source(conn, entity).select(
+            F.col("*"), F.current_timestamp().alias("_ingested_at")
+        )
+
+    # BRONZE: every deserializable record, derived from raw (no second Kafka
+    # reader). Business quality rules are NOT evaluated here — silver's job.
     @dp.table(
         name=bronze_table,
         comment=(
-            f"Bronze for entity {entity_name}: Avro message deserialized (payload) "
-            f"and binary message as base64 (value_binary) from topic {topic}."
+            f"Bronze for entity {entity_name}: successfully deserialized records "
+            f"from topic {topic} (deserialized payload, binary message as "
+            f"base64, Kafka metadata), filtered from {raw_table}."
         ),
     )
     def bronze_entity() -> DataFrame:
         return (
-            enriched_source(conn, entity)
-            .filter(valid_condition(entity))
-            .select(F.col("*"), F.current_timestamp().alias("_ingested_at"))
+            spark.readStream.table(raw_table)
+            .filter(valid_condition())
+            .select(F.col("*"))  # keeps raw's _ingested_at (arrival time)
         )
 
+    # DLQ: poison pills only (records whose payload could not be deserialized),
+    # also derived from raw — technical failures, NOT business rules (silver's
+    # job). payload goes in as VARIANT so each DLQ row carries the original
+    # message for triage and replay.
     @dp.append_flow(
         target=_DLQ_SINK_NAME,
         name=f"dlq_{entity_name}",
         comment=(
-            f"Discarded records from topic {topic} (deserialization or expectations), "
-            f"inserted into the environment's shared DLQ."
+            f"Records from topic {topic} that failed deserialization (poison "
+            "pills), inserted into the environment's shared DLQ together "
+            "with their payload."
         ),
     )
     def dlq_entity() -> DataFrame:
         return (
-            enriched_source(conn, entity)
-            .filter(~valid_condition(entity))
+            spark.readStream.table(raw_table)
+            .filter(~valid_condition())
             .select(
                 F.lit(DOMAIN).alias("domain_name"),
                 F.lit(topic).alias("topic_name"),
                 F.col("key_string"),
                 F.col("value_binary"),
+                # to_json + cast: STRUCT->VARIANT direct cast is not supported
+                # in the pipeline runtime; the STRING->VARIANT cast parses the JSON.
+                F.to_json(F.col("payload")).cast("variant").alias("payload"),
                 F.col("partition"),
                 F.col("offset"),
                 F.col("kafka_timestamp"),
-                dlq_reason(entity).alias("reason"),
-                F.current_timestamp().alias("_ingested_at"),
+                dlq_reason().alias("reason"),
+                F.col("_ingested_at"),
             )
         )
 
@@ -99,14 +140,27 @@ def register_entity(conn: dict, entity: dict) -> None:
 # ----------------------------------------------------------------------------
 _connection = load_yaml(CONNECTION_FILE)
 
-# Target table of the SHARED DLQ: configured in kafka_connection.yaml
-# (framework.dlq_table), qualified catalog.schema.table name; the environment
-# suffix (framework.environment) is applied to the catalog. The table is
-# created manually per environment; the pipelines only insert (Delta sink).
-_DLQ_TEMPLATE = (_connection.get("framework") or {}).get(
-    "dlq_table", "bronze.sch_stream_app_banca.kafka_dlq"
+# Target table of the environment's SHARED DLQ: configured in the
+# PER-ENVIRONMENT kafka_connection_<env>.yaml (framework.dlq_table) as the
+# FINAL table name — exactly like raw_schema and secret_catalog: NO
+# environment suffix is applied. The table is created manually per
+# environment; the pipelines only insert (Delta sink).
+_DEFAULT_DLQ_CATALOG = f"bronze_{ENV_SUFFIX}" if ENV_SUFFIX else "bronze"
+_DLQ_TARGET = (_connection.get("framework") or {}).get(
+    "dlq_table", f"{_DEFAULT_DLQ_CATALOG}.sch_stream_app_banca.kafka_dlq"
 )
-_DLQ_TARGET = apply_env(_DLQ_TEMPLATE, ENV_SUFFIX)
+
+# Raw staging schema — SEPARATE schema from the bronze consumption layer, so
+# governance/grants and lifecycle stay decoupled. The connection YAML is PER
+# ENVIRONMENT, so framework.raw_schema holds the FINAL schema name
+# (bronze_dev.sch_stream_app_banca_raw in dev) — exactly like secret_catalog:
+# NO environment suffix is applied here. Suffixing only applies to the shared
+# entity YAMLs (bronze_table / raw_table overrides). Default: the shared
+# convention, suffixed for convenience when the key is omitted.
+_DEFAULT_RAW_CATALOG = f"bronze_{ENV_SUFFIX}" if ENV_SUFFIX else "bronze"
+_RAW_SCHEMA = (_connection.get("framework") or {}).get(
+    "raw_schema", f"{_DEFAULT_RAW_CATALOG}.sch_stream_app_banca_raw"
+)
 
 _VALID_ENTITIES = collect_valid_entities(_connection, ENTITIES_GLOB, _LOGGER)
 if not _VALID_ENTITIES:

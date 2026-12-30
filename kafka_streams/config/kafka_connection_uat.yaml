@@ -43,8 +43,13 @@ schema_registry:
   schema_evolution_mode: "none"
 
 framework:
+  # Raw staging schema for the framework's raw_<entity> streaming tables (the
+  # single Kafka reader per entity; bronze and the DLQ flow derive from raw).
+  # Separate schema from the bronze consumption layer. This file is PER
+  # ENVIRONMENT, so the value is the FINAL schema name (like secret_catalog):
+  # no environment suffix is applied by the framework.
+  raw_schema: bronze_uat.sch_stream_app_banca_raw
   # Environment's shared DLQ (Delta table created manually; the pipelines only
-  # insert via a Delta sink). The framework applies the environment suffix to the catalog:
-  # with framework.environment=uat -> bronze_uat.sch_stream_app_banca.kafka_dlq
-  # (bronze_uat / bronze_prod for the other environments).
-  dlq_table: bronze.sch_stream_app_banca.kafka_dlq
+  # insert via a Delta sink). FINAL value, like raw_schema and secret_catalog:
+  # no environment suffix is applied by the framework.
+  dlq_table: bronze_uat.sch_stream_app_banca.kafka_dlq

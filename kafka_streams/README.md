@@ -28,12 +28,13 @@ it reads two pieces of metadata and registers the datasets dynamically at pipeli
                            ▼
         kafka_ingest.py  (entrypoint, library of every domain pipeline)
                            │  for each valid entity YAML it registers:
-                           │
-           ┌───────────────┴────────────────────────────┐
-           ▼                                            ▼
-  valid rows ──► bronze_<env>.sch_stream_app_banca.<entity>   (streaming table)
-  invalid rows ─► bronze_<env>.sch_stream_app_banca.kafka_dlq  (shared Delta sink)
-                 (failed deserialization or failed expectations, with a reason)
+                           ▼
+  bronze_<env>.sch_stream_app_banca_raw.<entity>     (raw streaming table: EVERY
+       │                                            message; the SINGLE Kafka
+       │                                            reader of the topic)
+       ├─ deserialized ─► bronze_<env>.sch_stream_app_banca.<entity>  (streaming table)
+       └─ poison pills ─► bronze_<env>.sch_stream_app_banca.kafka_dlq (shared Delta sink:
+                           deserialization_failed + payload VARIANT)
 ```
 
 Two metadata inputs (both configured via pipeline parameters, `Settings -> Configuration`):
@@ -42,14 +43,18 @@ Two metadata inputs (both configured via pipeline parameters, `Settings -> Confi
 | --- | --- |
 | `framework.connection_file` | Path to `config/kafka_connection_<env>.yaml`: brokers, Schema Registry, credentials, DLQ target. |
 | `framework.entities_dir` | Folder with the domain's entity YAMLs. **Its name defines the domain.** |
-| `framework.environment` | Optional suffix: `dev \| uat \| prod`. Suffixed to the catalog of every qualified table name (`bronze.s.t -> bronze_dev.s.t`). Empty = no suffix. |
+| `framework.environment` | Optional suffix: `dev \| uat \| prod`. Suffixed to the catalog of qualified table names in the **shared** entity YAMLs (`bronze.s.t -> bronze_dev.s.t`). Empty = no suffix. The per-environment connection file already carries final values (raw_schema, dlq_table, secret_catalog). |
 
 **Fault tolerance:** an entity with a malformed YAML, invalid fields or a subject missing
 from the Schema Registry is **skipped with a warning**; the other entities (and the DLQ)
 keep ingesting. The only global requirement is a valid connection YAML.
 
-**Shared DLQ:** one Delta table per environment, created manually. Every pipeline appends
-to it through its own local Delta sink, tagging each row with `domain_name` for triage.
+**Shared DLQ (technical failures only):** one Delta table per environment, created
+manually. Every pipeline appends to it through its own local Delta sink, tagging each
+row with `domain_name` for triage. It stores ONLY records that could not be
+deserialized (poison pills: `reason = deserialization_failed`), with the original
+message as base64 bytes and `payload` (VARIANT) for replay. Business quality rules
+are NOT evaluated at bronze — they belong to the silver layer.
 
 ---
 
@@ -70,7 +75,7 @@ kafka_streams/
 │   ├── kf_config.py                        # parameters, YAML loading, env suffix, validation
 │   ├── kf_connection.py                    # external-world adapter: secrets + Kafka/SR options
 │   ├── kf_source.py                        # streaming topic read + Avro deserialization
-│   ├── kf_quality.py                       # valid-record condition + DLQ reason
+│   ├── kf_quality.py                       # technical validity: bronze/DLQ split
 │   └── kf_runtime.py                       # spark/dbutils session registry
 ├── resources/                              # DAB resources: ONE pipeline per domain
 │   ├── ldp_kafka_payments.pipelines.yml
@@ -95,20 +100,26 @@ kafka_streams/
 
 ### `framework/kafka_ingest.py` — entrypoint / orchestration
 The main library of every domain pipeline. Reads the pipeline parameters, loads the
-connection YAML, validates the entities and registers, per entity: the **bronze
-streaming table** (deserialized `payload` + `value_binary` + Kafka metadata) and the
-**append flow to the shared DLQ**. All dataset definitions are generated from metadata —
-this file never contains entity-specific logic.
+connection YAML, validates the entities and registers, per entity, three datasets: the
+**raw staging streaming table** (`bronze_<env>.sch_stream_app_banca_raw.<entity>` — the
+SINGLE Kafka reader, holding every message), the **bronze streaming table** (every
+deserialized record, derived from raw — no second Kafka read) and the **append flow to
+the shared DLQ** (poison pills only — failed deserialization, with `payload` as
+VARIANT). All dataset definitions are generated from metadata — this file never
+contains entity-specific logic.
 
 ### `framework/kf_config.py` — configuration & validation
 - `pipeline_param(key)`: reads a pipeline parameter (fails fast with an actionable message if missing).
 - `load_yaml(path)`: loads connection/entity YAMLs.
 - `apply_env(table, env_suffix)`: applies the environment suffix to the catalog of a
-  **qualified** table name; unqualified names pass through unchanged.
+  **qualified** table name; unqualified names pass through unchanged. Suffixing
+  applies only to the **shared** entity YAMLs — values in the per-environment
+  connection YAML (like `raw_schema` or `secret_catalog`) are final.
 - `validate_entity(...)` / `collect_valid_entities(...)`: fault-tolerant validation of
-  every entity YAML (required fields, valid identifiers, valid table names, no duplicate
-  tables, parseable expectation SQL) plus pre-validation of `schema_subject` against the
-  Schema Registry. Invalid entities are skipped; the rest continue.
+  every entity YAML (required fields, valid identifiers, valid bronze/raw table names,
+  no duplicate tables) plus pre-validation of `schema_subject` against the Schema
+  Registry. A legacy `expectations` key is ignored with a warning (business rules are
+  silver's responsibility). Invalid entities are skipped; the rest continue.
 
 ### `framework/kf_connection.py` — external-world adapter
 The only module that talks to the outside world:
@@ -128,10 +139,11 @@ registry, PERMISSIVE mode), `key_string`, `value_binary` (base64), `topic`, `par
 `offset`, `kafka_timestamp`. Corrupt messages keep a NULL `payload` and flow to the DLQ
 instead of aborting the pipeline.
 
-### `framework/kf_quality.py` — data quality
-Builds the valid-record condition (`payload` is not null + every expectation holds) and the
-DLQ `reason` column: `deserialization_failed` or the comma-separated names of the failed
-expectations.
+### `framework/kf_quality.py` — technical validity
+Minimal bronze/DLQ split: a record is technically valid when its `payload` deserialized
+(`from_avro` PERMISSIVE leaves NULL for poison pills). The DLQ `reason` is always
+`deserialization_failed` — business quality rules are NOT evaluated here; they belong
+to the silver layer.
 
 ### `framework/kf_runtime.py` — session registry
 SDP injects the `spark` and `dbutils` globals **only into the main source file** of a
@@ -150,9 +162,10 @@ Each YAML inside `data_flows/bronze/domains/<domain>/` describes one Kafka topic
 | `entity` | ✔ | Entity name (valid identifier); used for the DLQ flow name and defaults. |
 | `topic` | ✔ | Kafka topic to subscribe to. |
 | `schema_subject` | ✔* | Avro subject in the Schema Registry. Defaults to `<topic>-value`. |
-| `bronze_table` | ✔ | Target table; `table` or `catalog.schema.table` (env suffix applies to the catalog). Defaults to `bronze_<entity>`. |
+| `bronze_table` | ✔ | Target bronze table; `table` or `catalog.schema.table` (env suffix applies to the catalog). Defaults to `bronze_<entity>`. |
+| `raw_table` | — | Raw staging table override; defaults to `framework.raw_schema` + entity name (`bronze_<env>.sch_stream_app_banca_raw.<entity>`). |
 | `options` | — | Kafka reader overrides for this entity (e.g. `maxOffsetsPerTrigger`). |
-| `expectations` | — | Quality rules: `name -> SQL expression` over the `payload` column. Failed rows go to the DLQ with the expectation names as `reason`. |
+| `expectations` | — | **Ignored (legacy).** Business quality rules are no longer applied at bronze; a warning is logged. They will live in the silver layer. |
 
 \* Validated against the registry at pipeline start: a missing subject skips the entity
 with a warning, and the entity activates on a later restart once the subject
@@ -175,7 +188,7 @@ Current entities: `payment` and `transaction` (domain `payments`) and `customer`
   `maxOffsetsPerTrigger`) that each entity can override.
 - **schema_registry**: Karapace URL + its own UC secrets, `deserialization_mode:
   PERMISSIVE` and `schema_evolution_mode`.
-- **framework**: `dlq_table` (shared DLQ target, catalog gets the env suffix).
+- **framework**: `raw_schema` and `dlq_table` — FINAL per-environment values (raw staging schema and shared DLQ target), like `secret_catalog`.
 
 No credentials live in the YAMLs — they are UC secrets with the same key names in every
 environment (`kafka_username`, `kafka_password`, `schema_registry_username`,
@@ -207,12 +220,19 @@ and validate + deploy the bundle. Full guide:
 - **Secrets**: 4 UC secrets per environment catalog, in schema `sch_stream_app_banca`.
 - **Truststore**: the Aiven CA PEM lives in a UC Volume per environment
   (`/Volumes/bronze_<env>/sch_stream_app_banca/kafka_config/aiven_ca.pem`).
-- **Shared DLQ**: `bronze_<env>.sch_stream_app_banca.kafka_dlq`, a Delta table created
-  manually per environment (`domain_name`, `topic_name`, `key_string`, `value_binary`,
-  `partition`, `offset`, `kafka_timestamp`, `reason`, `_ingested_at`).
+- **Raw staging schema**: `bronze_<env>.sch_stream_app_banca_raw`, created manually per
+  environment (`dev` already exists). Holds the framework's `raw_<entity>` tables — the
+  single Kafka reader per entity. Internal to the framework: consumers read the bronze
+  tables; grant the raw schema only to data engineering.
+- **Shared DLQ (technical failures only)**: `bronze_<env>.sch_stream_app_banca.kafka_dlq`,
+  a Delta table created manually per environment (`domain_name`, `topic_name`,
+  `key_string`, `value_binary`, `payload` VARIANT, `partition`, `offset`,
+  `kafka_timestamp`, `reason` (always `deserialization_failed`), `_ingested_at`).
+  Business quality rules live in the silver layer (future).
 - **Before deploying uat/prod** (see the REQUIREMENT note in their connection files):
-  create the `bronze_uat` / `bronze_prod` catalog, schema `sch_stream_app_banca`, volume
-  `kafka_config` with `aiven_ca.pem`, and the 4 UC secrets.
+  create the `bronze_uat` / `bronze_prod` catalog, schemas `sch_stream_app_banca` and
+  `sch_stream_app_banca_raw`, volume `kafka_config` with `aiven_ca.pem`, and the 4 UC
+  secrets.
 
 ## Deploying & running
 

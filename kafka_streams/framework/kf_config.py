@@ -6,7 +6,6 @@ import glob
 import re
 
 import yaml
-from pyspark.sql import functions as F
 
 import kf_runtime
 from kf_connection import fetch_registry_subjects
@@ -53,6 +52,21 @@ def apply_env(table: str, env_suffix: str) -> str:
 # ----------------------------------------------------------------------------
 # Entity validation
 # ----------------------------------------------------------------------------
+def _validate_table_name(table: str, field: str, registered_tables: set) -> None:
+    """Validates a table name (1-3 dot-separated identifiers) and registers it, so
+    two entities of the same domain cannot target the same table."""
+    parts = table.split(".")
+    if not (1 <= len(parts) <= 3) or not all(
+        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) for part in parts
+    ):
+        raise ValueError(
+            f"{field} is not a valid table name (use table or catalog.schema.table): '{table}'"
+        )
+    if table in registered_tables:
+        raise ValueError(f"duplicate {field}: '{table}' (already registered by another entity)")
+    registered_tables.add(table)
+
+
 def validate_entity(entity: dict, source_file: str, registered_tables: set) -> None:
     """Validates an entity's configuration and raises ValueError if invalid,
     so the framework can skip it without affecting the other entities."""
@@ -64,34 +78,21 @@ def validate_entity(entity: dict, source_file: str, registered_tables: set) -> N
             raise ValueError(f"required field missing or empty: '{field}'")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entity["entity"]):
         raise ValueError(f"'entity' is not a valid identifier: '{entity['entity']}'")
-    table = entity.get("bronze_table", f"bronze_{entity['entity']}")
-    parts = table.split(".")
-    if not (1 <= len(parts) <= 3) or not all(
-        re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) for part in parts
-    ):
-        raise ValueError(
-            f"bronze_table is not a valid table name (use table or catalog.schema.table): '{table}'"
-        )
-    if table in registered_tables:
-        raise ValueError(f"duplicate bronze_table: '{table}' (already registered by another entity)")
-    if "expectations" in entity and not isinstance(entity["expectations"], dict):
-        raise ValueError("'expectations' must be a name -> SQL expression mapping")
-    for name, predicate in (entity.get("expectations") or {}).items():
-        try:
-            F.expr(f"({predicate})")
-        except Exception as error:
-            raise ValueError(
-                f"expectation '{name}' has an invalid SQL expression ({predicate}): {error}"
-            ) from error
-    registered_tables.add(table)
+    _validate_table_name(
+        entity.get("bronze_table", f"bronze_{entity['entity']}"), "bronze_table", registered_tables
+    )
+    # Optional raw_table override (default: framework.raw_schema + entity name,
+    # built in kafka_ingest.py).
+    if "raw_table" in entity:
+        _validate_table_name(entity["raw_table"], "raw_table", registered_tables)
 
 
 def collect_valid_entities(conn: dict, entities_glob: str, logger) -> list:
     """Phase 1 of fault-tolerant registration: loads and validates each entity's YAML.
     An invalid entity (malformed YAML, missing fields, subject missing from the
-    Schema Registry, expectations with invalid SQL, duplicate table) is skipped
-    with a warning, without affecting the rest. Validations use try/except inside
-    this function: they never wrap dataset definitions."""
+    Schema Registry, duplicate table) is skipped with a warning, without
+    affecting the rest. Validations use try/except inside this function: they
+    never wrap dataset definitions."""
     valid_entities = []
     skipped_entities = []
     registered_tables = set()
@@ -108,6 +109,16 @@ def collect_valid_entities(conn: dict, entities_glob: str, logger) -> list:
         try:
             entity = load_yaml(path)
             validate_entity(entity, path, registered_tables)
+            if "expectations" in entity:
+                # Legacy key: business rules are no longer applied at bronze
+                # (the DLQ only stores deserialization failures). Warn loudly
+                # instead of silently ignoring the author's intent.
+                logger.warning(
+                    "Entity %s: 'expectations' is not applied at bronze anymore — "
+                    "the DLQ only stores deserialization failures and business "
+                    "quality rules belong to the silver layer. Ignoring the key.",
+                    entity.get("entity", path),
+                )
             subject = entity.get("schema_subject", f'{entity["topic"]}-value')
             if subjects is not None and subject not in subjects:
                 raise ValueError(

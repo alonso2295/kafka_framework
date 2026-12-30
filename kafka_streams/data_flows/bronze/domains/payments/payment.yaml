@@ -1,9 +1,12 @@
 # =============================================================================
-# Entity: asegurados (clientes domain — LDP_Kafka_clientes pipeline)
+# Entity: payment (payments domain — LDP_Kafka_payments pipeline)
 # To ingest a new entity: copy this file into the domain's folder,
 # adjust the parameters and relaunch the pipeline. The framework generates:
-#   - bronze.sch_stream_app_banca.asegurados (deserialized payload + value_binary + Kafka metadata)
-#   - dlq_asegurados flow to the environment's shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
+#   - bronze.sch_stream_app_banca_raw.payment (raw staging: every message,
+#     payload + base64 value_binary + Kafka metadata)
+#   - bronze.sch_stream_app_banca.payment (deserialized records, from raw)
+#   - an append flow routing non-deserializable records (poison pills) with
+#     their payload to the shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
 # =============================================================================
 
 entity: payment
@@ -15,8 +18,6 @@ bronze_table: bronze.sch_stream_app_banca.payment
 options:
   maxOffsetsPerTrigger: "20000"
 
-# Optional: quality expectations (SQL expressions over the payload column).
-# Rows that DO NOT comply go to the DLQ with the name of the failed expectation.
-expectations: {}
-  # evento_id_presente: "payload.evento_id IS NOT NULL"
-  # monto_pagado_valido: "payload.monto_pagado >= 0"
+# Quality note: business rules are NOT evaluated at bronze — the DLQ only
+# receives records that fail deserialization. Business quality rules will
+# live in the silver layer (not implemented yet).

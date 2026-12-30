@@ -1,28 +1,17 @@
-"""Data quality for the framework: valid-record condition and DLQ reason.
-See README.md for the full framework documentation."""
+"""Technical validity for the framework's bronze / DLQ split.
+The DLQ stores ONLY records that could not be deserialized (poison pills);
+business quality rules belong to the SILVER layer (see README.md)."""
 
 from pyspark.sql import functions as F
 
 
-def valid_condition(entity: dict):
-    """Valid-record condition: successful deserialization + all expectations."""
-    valid = F.col("payload").isNotNull()
-    for predicate in (entity.get("expectations") or {}).values():
-        valid = valid & F.expr(f"({predicate})")
-    return valid
+def valid_condition():
+    """Technically valid record: its payload deserialized successfully
+    (from_avro PERMISSIVE leaves payload NULL for poison pills).
+    Business quality rules are NOT evaluated here — silver's responsibility."""
+    return F.col("payload").isNotNull()
 
 
-def dlq_reason(entity: dict):
-    """reason column of the DLQ: deserialization_failed or the names of the failed expectations."""
-    reason = F.when(F.col("payload").isNull(), F.lit("deserialization_failed"))
-    expectations = entity.get("expectations") or {}
-    if expectations:
-        failed_names = F.concat_ws(
-            ",",
-            *[
-                F.when(~F.expr(f"({predicate})"), F.lit(name))
-                for name, predicate in expectations.items()
-            ],
-        )
-        reason = reason.when(F.col("payload").isNotNull(), failed_names)
-    return reason.otherwise(F.lit("unknown"))
+def dlq_reason():
+    """reason of every DLQ row: the record failed to deserialize."""
+    return F.lit("deserialization_failed")
