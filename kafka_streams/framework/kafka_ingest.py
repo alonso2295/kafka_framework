@@ -36,8 +36,8 @@ Con eso, el pipeline genera automáticamente:
     para el triage por dominio.
 
 Receta para un nuevo dominio (pipeline ETL nuevo):
-  1. Crear dominios/<dominio>/ con un YAML por entidad (entity, topic,
-     schema_subject, bronze_table; options y expectations opcionales).
+  1. Crear data_flows/bronze/dominios/<dominio>/ con un YAML por entidad (entity,
+     topic, schema_subject, bronze_table; options y expectations opcionales).
   2. Añadir las 5 librerías del framework/ al pipeline (kafka_ingest.py y los
      4 módulos kf_*.py, todos de la misma carpeta para que se importen entre sí).
   3. Configurar framework.connection_file, framework.entities_dir y (opcional)

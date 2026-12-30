@@ -23,5 +23,5 @@ resources:
             path: ${workspace.file_path}/framework/kf_runtime.py
       configuration:
         framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
-        framework.entities_dir: ${workspace.file_path}/dominios/clientes
+        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/dominios/clientes
         framework.environment: ${var.kafka_environment}
