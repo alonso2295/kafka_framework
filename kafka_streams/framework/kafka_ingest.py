@@ -10,7 +10,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.dataframe import DataFrame
 
 import kf_runtime
-from kf_config import apply_env, collect_valid_entities, load_yaml, pipeline_param
+from kf_config import collect_valid_entities, load_yaml, pipeline_param, resolve_dlq
 from kf_quality import dlq_reason, valid_condition
 from kf_source import enriched_source
 
@@ -28,46 +28,32 @@ ENTITIES_DIR = pipeline_param("framework.entities_dir")
 DOMAIN = os.path.basename(ENTITIES_DIR.rstrip("/"))
 ENTITIES_GLOB = f"{ENTITIES_DIR}/*.yaml"
 
-# Optional environment (dev | uat | prod): suffixed to the catalog of each
-# bronze_table / raw_table override from the SHARED entity YAMLs when the name
-# is qualified (bronze.s.t -> bronze_<env>.s.t). The per-environment connection
-# YAML already carries final values (raw_schema, dlq_table, secret_catalog).
-# Injected from the pipeline configuration or from the bundle target
-# (framework.environment: ${bundle.target}); absent or empty = no suffix.
-ENV_SUFFIX = spark.conf.get("framework.environment", "")
-
 _LOGGER = logging.getLogger(f"kafka_ingest_framework.{DOMAIN}")
 
-# Local Delta sink to the environment's SHARED DLQ: a Delta table created
-# manually per environment (bronze_dev / bronze_uat / bronze_prod
-# .sch_stream_app_banca.kafka_dlq, per framework.dlq_table — a FINAL value in
-# the per-environment connection YAML). The pipelines do NOT own the table:
-# they only insert with append_flow.
-# Schema: domain_name, topic_name, key_string, value_binary (base64), payload
-# (VARIANT — the original message for triage and replay), partition, offset,
+# The DOMAIN's DLQ (technical failures only): ONE streaming table per domain
+# (isolation of commit traffic, purge/replay and governance at scale), OWNED
+# by this pipeline — created empty right here; each entity's dlq_<entity>
+# append flow writes its poison pills into it. No manual per-environment
+# prerequisite: the table is born on the pipeline's first update.
+# Schema: domain_name, topic_name, key_string, value_binary (base64 — the
+# original bytes, lossless, for triage and replay), partition, offset,
 # kafka_timestamp, reason (always deserialization_failed), _ingested_at.
-_DLQ_SINK_NAME = "kafka_dlq_sink"
 
 
 # ----------------------------------------------------------------------------
 # Dynamic dataset registration per entity
 # ----------------------------------------------------------------------------
-def register_entity(conn: dict, entity: dict) -> None:
+def register_entity(conn: dict, entity: dict, tables: dict) -> None:
     """Registers the entity's raw staging table (the SINGLE Kafka reader), its
     bronze streaming table (derived from raw: every deserializable record)
-    and its flow to the shared DLQ (poison pills only — records whose payload
-    could not be deserialized; also derived from raw)."""
+    and its flow to the domain's DLQ (poison pills only — records whose payload
+    could not be deserialized; also derived from raw). 'tables' carries the
+    EFFECTIVE names composed and collision-checked by validate_entity:
+    registration and validation share the exact same names."""
     entity_name = entity["entity"]
     topic = entity["topic"]
-    bronze_table = apply_env(entity.get("bronze_table", f"bronze_{entity_name}"), ENV_SUFFIX)
-    # Default: raw schema (already env-suffixed) + entity name. An explicit
-    # raw_table override in the YAML is a TEMPLATE like bronze_table: apply_env
-    # suffixes its catalog exactly once (never both — no double suffix).
-    raw_table = (
-        apply_env(entity["raw_table"], ENV_SUFFIX)
-        if "raw_table" in entity
-        else f"{_RAW_SCHEMA}.{entity_name}"
-    )
+    bronze_table = tables["bronze"]
+    raw_table = tables["raw"]
 
     # RAW: every message from the topic — deserialized payload, base64 bytes,
     # Kafka metadata — materialized ONCE. The topic is consumed here and only here.
@@ -106,12 +92,12 @@ def register_entity(conn: dict, entity: dict) -> None:
     # job). payload goes in as VARIANT so each DLQ row carries the original
     # message for triage and replay.
     @dp.append_flow(
-        target=_DLQ_SINK_NAME,
+        target=_DLQ_TABLE,
         name=f"dlq_{entity_name}",
         comment=(
             f"Records from topic {topic} that failed deserialization (poison "
-            "pills), inserted into the environment's shared DLQ together "
-            "with their payload."
+            "pills), inserted into the domain's DLQ with their original "
+            "bytes (base64)."
         ),
     )
     def dlq_entity() -> DataFrame:
@@ -122,10 +108,11 @@ def register_entity(conn: dict, entity: dict) -> None:
                 F.lit(DOMAIN).alias("domain_name"),
                 F.lit(topic).alias("topic_name"),
                 F.col("key_string"),
+                # value_binary (base64) IS the original message: payload is NULL
+                # for poison pills by definition (that is why they are here),
+                # so there is no deserialized payload to store — replay
+                # recovers the record from the raw bytes.
                 F.col("value_binary"),
-                # to_json + cast: STRUCT->VARIANT direct cast is not supported
-                # in the pipeline runtime; the STRING->VARIANT cast parses the JSON.
-                F.to_json(F.col("payload")).cast("variant").alias("payload"),
                 F.col("partition"),
                 F.col("offset"),
                 F.col("kafka_timestamp"),
@@ -140,27 +127,9 @@ def register_entity(conn: dict, entity: dict) -> None:
 # ----------------------------------------------------------------------------
 _connection = load_yaml(CONNECTION_FILE)
 
-# Target table of the environment's SHARED DLQ: configured in the
-# PER-ENVIRONMENT kafka_connection_<env>.yaml (framework.dlq_table) as the
-# FINAL table name — exactly like raw_schema and secret_catalog: NO
-# environment suffix is applied. The table is created manually per
-# environment; the pipelines only insert (Delta sink).
-_DEFAULT_DLQ_CATALOG = f"bronze_{ENV_SUFFIX}" if ENV_SUFFIX else "bronze"
-_DLQ_TARGET = (_connection.get("framework") or {}).get(
-    "dlq_table", f"{_DEFAULT_DLQ_CATALOG}.sch_stream_app_banca.kafka_dlq"
-)
-
-# Raw staging schema — SEPARATE schema from the bronze consumption layer, so
-# governance/grants and lifecycle stay decoupled. The connection YAML is PER
-# ENVIRONMENT, so framework.raw_schema holds the FINAL schema name
-# (bronze_dev.sch_stream_app_banca_raw in dev) — exactly like secret_catalog:
-# NO environment suffix is applied here. Suffixing only applies to the shared
-# entity YAMLs (bronze_table / raw_table overrides). Default: the shared
-# convention, suffixed for convenience when the key is omitted.
-_DEFAULT_RAW_CATALOG = f"bronze_{ENV_SUFFIX}" if ENV_SUFFIX else "bronze"
-_RAW_SCHEMA = (_connection.get("framework") or {}).get(
-    "raw_schema", f"{_DEFAULT_RAW_CATALOG}.sch_stream_app_banca_raw"
-)
+# Effective 3-part name of the domain's DLQ, from the lakehouse block
+# (e.g. bronze_dev.sch_stream_app_banca.kafka_dlq_payments).
+_DLQ_TABLE = resolve_dlq(_connection, DOMAIN)
 
 _VALID_ENTITIES = collect_valid_entities(_connection, ENTITIES_GLOB, _LOGGER)
 if not _VALID_ENTITIES:
@@ -169,15 +138,28 @@ if not _VALID_ENTITIES:
         "Check the warnings in the pipeline log."
     )
 
-# Delta sink to the environment's shared DLQ (manually created table; each
-# pipeline declares its own local sink and inserts with append_flow).
-dp.create_sink(
-    name=_DLQ_SINK_NAME,
-    format="delta",
-    options={"tableName": _DLQ_TARGET},
+# The domain's DLQ: empty streaming table owned by this pipeline (3-part
+# name from the lakehouse block: e.g. bronze_dev.sch_stream_app_banca.
+# kafka_dlq_payments). The dlq_<entity> flows registered above append into
+# it; table and flows are created idempotently on every update.
+dp.create_streaming_table(
+    name=_DLQ_TABLE,
+    schema=(
+        "domain_name STRING, topic_name STRING, key_string STRING, "
+        "value_binary STRING, partition INT, offset BIGINT, "
+        "kafka_timestamp TIMESTAMP, reason STRING, _ingested_at TIMESTAMP"
+    ),
+    comment=(
+        f"DLQ of the '{DOMAIN}' domain (created by this pipeline): records "
+        "from the domain's topics that failed deserialization (poison "
+        "pills), stored with the original message bytes as base64 "
+        "(value_binary) for triage and replay. reason is always "
+        "deserialization_failed: business quality rules belong to the silver layer."
+    ),
 )
 
 # Phase 2: register the valid entities (dataset definitions stay outside any
-# try/except; validation happens in pure functions).
-for _entity in _VALID_ENTITIES:
-    register_entity(_connection, _entity)
+# try/except; validation happens in pure functions). Each entry carries the
+# entity metadata plus its effective table names.
+for _entity, _tables in _VALID_ENTITIES:
+    register_entity(_connection, _entity, _tables)

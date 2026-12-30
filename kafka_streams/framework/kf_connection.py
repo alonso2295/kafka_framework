@@ -2,9 +2,13 @@
 Kafka/Schema Registry options and the registry REST client.
 See README.md for the full framework documentation."""
 
+import logging
+
 import requests
 
 import kf_runtime
+
+_LOGGER = logging.getLogger("kf_connection")
 
 
 # ----------------------------------------------------------------------------
@@ -17,15 +21,61 @@ def secret_value(cfg: dict, literal_key: str, secret_key_name: str) -> str:
        UC secrets live in catalog.schema.secret and the catalog suffix
        (bronze_dev / bronze_uat / bronze_prod) defines the environment.
     2) Classic Databricks Secrets scope if it has secret_scope.
-    3) Otherwise, the literal value from the YAML."""
+    3) Otherwise, a NON-EMPTY literal from the YAML (logged as a WARNING:
+       plaintext credentials in Git-tracked files are an anti-pattern).
+
+    FAIL-FAST: a partial secret configuration (secret_catalog without the key,
+    a typo in the key name, a key without scope...) or the absence of any
+    resolvable source raises RuntimeError immediately. It NEVER falls back
+    silently to an empty credential or to an unconfigured literal."""
     key = cfg.get(secret_key_name)
     uc_catalog, uc_schema = cfg.get("secret_catalog"), cfg.get("secret_schema")
-    if key and uc_catalog and uc_schema:
-        return kf_runtime.dbutils.secrets.get(catalog=uc_catalog, schema=uc_schema, key=key)
     scope = cfg.get("secret_scope")
-    if scope and key:
-        return kf_runtime.dbutils.secrets.get(scope=scope, key=key)
-    return cfg.get(literal_key, "")
+
+    def _missing(pairs) -> str:
+        return ", ".join(name for name, value in pairs if not value)
+
+    # Unity Catalog secrets: all-or-nothing (no silent literal fallback).
+    if uc_catalog or uc_schema:
+        if not (uc_catalog and uc_schema and key):
+            raise RuntimeError(
+                "Incomplete UC secret configuration (missing: "
+                f"{_missing((('secret_catalog', uc_catalog), ('secret_schema', uc_schema), (secret_key_name, key)))}). "
+                "Fix the connection YAML: partial secret blocks fail fast."
+            )
+        try:
+            return kf_runtime.dbutils.secrets.get(catalog=uc_catalog, schema=uc_schema, key=key)
+        except Exception as error:
+            raise RuntimeError(
+                f"Could not read the UC secret {uc_catalog}.{uc_schema}.{key}: {error}"
+            ) from error
+
+    # Classic scope: all-or-nothing as well.
+    if scope or key:
+        if not (scope and key):
+            raise RuntimeError(
+                "Incomplete secret-scope configuration (missing: "
+                f"{_missing((('secret_scope', scope), (secret_key_name, key)))}). "
+                "Fix the connection YAML: partial secret blocks fail fast."
+            )
+        try:
+            return kf_runtime.dbutils.secrets.get(scope=scope, key=key)
+        except Exception as error:
+            raise RuntimeError(f"Could not read the secret {scope}/{key}: {error}") from error
+
+    literal = cfg.get(literal_key, "")
+    if literal:
+        _LOGGER.warning(
+            "Using the plaintext literal '%s' from the connection YAML: move it to "
+            "a Unity Catalog secret (Git-tracked files must not carry credentials).",
+            literal_key,
+        )
+        return literal
+    raise RuntimeError(
+        f"No credential source for '{literal_key}': the connection YAML defines "
+        f"neither a UC secret block (secret_catalog/secret_schema/{secret_key_name}), "
+        f"nor a classic scope (secret_scope), nor a non-empty '{literal_key}' literal."
+    )
 
 
 def resolve_username(cfg: dict) -> str:
@@ -35,10 +85,11 @@ def resolve_username(cfg: dict) -> str:
 
 def resolve_password(cfg: dict) -> str:
     """Password from Databricks Secrets or a literal from the YAML. Compatibility:
-    accepts the new style (password_secret_key) and the old one (secret_key)."""
-    return secret_value(cfg, "password", "password_secret_key") or secret_value(
-        cfg, "password", "secret_key"
-    )
+    accepts the new style (password_secret_key) and the old one (secret_key).
+    Fail-fast: without a resolvable source it raises RuntimeError, never ''."""
+    # New style has priority; the legacy 'secret_key' is only used when present.
+    secret_key_name = "password_secret_key" if cfg.get("password_secret_key") else "secret_key"
+    return secret_value(cfg, "password", secret_key_name)
 
 
 def truststore(kafka: dict) -> str:

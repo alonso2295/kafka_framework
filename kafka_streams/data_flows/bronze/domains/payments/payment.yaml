@@ -1,18 +1,24 @@
 # =============================================================================
 # Entity: payment (payments domain — LDP_Kafka_payments pipeline)
 # To ingest a new entity: copy this file into the domain's folder,
-# adjust the parameters and relaunch the pipeline. The framework generates:
-#   - bronze.sch_stream_app_banca_raw.payment (raw staging: every message,
+# adjust the parameters and relaunch the pipeline. The framework composes
+# the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
+#   - bronze_dev.sch_stream_app_banca_raw.payment (raw staging: every message,
 #     payload + base64 value_binary + Kafka metadata)
-#   - bronze.sch_stream_app_banca.payment (deserialized records, from raw)
+#   - bronze_dev.sch_stream_app_banca.payment (deserialized records, from raw)
 #   - an append flow routing non-deserializable records (poison pills) with
-#     their payload to the shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
+#     their payload to the domain's DLQ
+#     (dev: bronze_dev.sch_stream_app_banca.kafka_dlq_payments)
 # =============================================================================
 
 entity: payment
 topic: payments.payment
 schema_subject: payments.payment-value
-bronze_table: bronze.sch_stream_app_banca.payment
+
+# Table placement is composed from the connection YAML's lakehouse block:
+# bronze_dev.sch_stream_app_banca_raw.payment (raw) and
+# bronze_dev.sch_stream_app_banca.payment (bronze). Optional per-entity
+# overrides: catalog, schema, raw_schema, table (table defaults to entity).
 
 # Optional: overrides the kafka_connection.yaml defaults
 options:

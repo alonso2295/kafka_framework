@@ -24,4 +24,3 @@ resources:
       configuration:
         framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
         framework.entities_dir: ${workspace.file_path}/data_flows/bronze/domains/customers
-        framework.environment: ${var.kafka_environment}

@@ -22,8 +22,9 @@ Example: a new `refund` topic for the `payments` domain (`LDP_Kafka_payments` pi
    explicitly. The framework pre-validates subjects at pipeline start (`GET /subjects`):
    a missing subject **skips the entity with a warning**, and the entity activates
    automatically on a later restart once the subject is registered.
-3. **The bronze table is not used by another entity** — duplicate `bronze_table`
-   values are rejected at pipeline start.
+3. **No collision with another entity** — duplicate entity names and duplicate
+   effective raw/bronze tables are rejected at pipeline start (the framework
+   validates the composed names, so defaults and overrides cannot collide).
 
 ### Step 1 — Create the entity YAML
 
@@ -33,18 +34,19 @@ Create `data_flows/bronze/domains/payments/refund.yaml`:
 # =============================================================================
 # Entity: refund (payments domain — LDP_Kafka_payments pipeline)
 # To ingest a new entity: copy this file into the domain's folder,
-# adjust the parameters and relaunch the pipeline. The framework generates:
-#   - bronze.sch_stream_app_banca_raw.refund (raw staging: every message,
+# adjust the parameters and relaunch the pipeline. The framework composes
+# the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
+#   - bronze_dev.sch_stream_app_banca_raw.refund (raw staging: every message,
 #     payload + base64 value_binary + Kafka metadata)
-#   - bronze.sch_stream_app_banca.refund (deserialized records, from raw)
+#   - bronze_dev.sch_stream_app_banca.refund (deserialized records, from raw)
 #   - an append flow routing non-deserializable records (poison pills) with
-#     their payload to the shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
+#     their payload to the domain's DLQ
+#     (dev: bronze_dev.sch_stream_app_banca.kafka_dlq_payments)
 # =============================================================================
 
 entity: refund
 topic: payments.refund
 schema_subject: payments.refund-value    # optional: defaults to "<topic>-value"
-bronze_table: bronze.sch_stream_app_banca.refund
 
 # Optional: overrides the kafka_connection_<env>.yaml reader defaults
 options:
@@ -80,15 +82,18 @@ pipelines are named `[dev jamd221195] LDP_Kafka_payments`).
   from raw (every deserialized record, same `_ingested_at` as raw).
 - The topic is backfilled from `startingOffsets: earliest` (unless the entity
   overrides it) — raw is the only dataset touching Kafka.
-- Records that fail deserialization (poison pills) land in the shared DLQ
-  (`bronze_<env>.sch_stream_app_banca.kafka_dlq`) with `reason =
-  deserialization_failed` and their `payload`.
+- Records that fail deserialization (poison pills) land in the domain's DLQ
+  (`bronze_<env>.sch_stream_app_banca.kafka_dlq_payments`) with `reason =
+  deserialization_failed` and their original bytes in `value_binary` (base64;
+  there is no `payload` column — poison pills have NULL payload by definition).
+  The DLQ table itself is created by the pipeline on its first update — nothing
+  to set up manually.
 
 ### Troubleshooting
 
 | Symptom | Cause / fix |
 | --- | --- |
-| `Skipping entity ...` warning at pipeline start | Malformed YAML, invalid identifier, duplicate `bronze_table`, or subject not in the registry — read the warning message. A missing subject alone is not an error: the entity activates on a later restart. |
+| `Skipping entity ...` warning at pipeline start | Malformed YAML, invalid identifier, duplicate entity or effective table, legacy `bronze_table`/`raw_table` key, or subject not in the registry — read the warning message. A missing subject alone is not an error: the entity activates on a later restart. |
 | `RuntimeError: domain '<domain>' has no valid entities` | No entity YAML passed validation — fix at least one entity and restart. |
 
 ---
@@ -96,13 +101,15 @@ pipelines are named `[dev jamd221195] LDP_Kafka_payments`).
 ## Guide 2 — Create a new pipeline (new domain)
 
 Example: a new `loans` domain. A domain pipeline is **one folder of entity YAMLs +
-one DAB resource**; it reuses the shared core, the connection files and the shared DLQ.
+one DAB resource**; it reuses the shared core and connection files, and each domain
+gets its own DLQ (`kafka_dlq_<domain>`), created by its own pipeline.
 
 ### Step 1 — Entities
 
 Create `data_flows/bronze/domains/loans/` with one entity YAML per topic, exactly
 as in [guide 1](#guide-1--ingest-a-new-topic-into-an-existing-domain). The folder
-basename defines the domain — it is recorded in the DLQ's `domain_name` column.
+basename defines the domain — it names the domain's DLQ table (`kafka_dlq_<domain>`)
+and is recorded in the DLQ's `domain_name` column.
 
 ### Step 2 — Pipeline resource
 
@@ -134,7 +141,6 @@ resources:
       configuration:
         framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
         framework.entities_dir: ${workspace.file_path}/data_flows/bronze/domains/loans
-        framework.environment: ${var.kafka_environment}
 ```
 
 Only three things change per domain: the resource key, `name`, and
@@ -146,10 +152,11 @@ environment picks its connection file automatically through `${bundle.target}`.
 
 Per environment, before the first deploy: the `bronze_<env>` catalog, the
 `sch_stream_app_banca` and `sch_stream_app_banca_raw` schemas, the `kafka_config`
-volume with `aiven_ca.pem`, the four UC secrets and the shared DLQ table (including
-its `payload VARIANT` column). Details in the *Environments, security &
-prerequisites* section of the [central README](../README.md) and in the REQUIREMENT
-note at the top of each `config/kafka_connection_<env>.yaml`. `dev` is already set up.
+volume with `aiven_ca.pem` and the four UC secrets. The per-domain DLQ tables are
+created by the pipelines themselves — no manual table setup. Details in the
+*Environments, security & prerequisites* section of the [central README](../README.md)
+and in the REQUIREMENT note at the top of each `config/kafka_connection_<env>.yaml`.
+`dev` is already set up.
 
 ### Step 4 — Validate, deploy, launch
 
@@ -165,5 +172,5 @@ exactly as in guide 1, step 3.
 
 A pipeline created from the UI with the same six libraries by absolute path
 (`/Workspace/Users/<user>/kafka_framework/kafka_streams/framework/*.py`) and the same
-three `framework.*` parameters works too, but it lives outside source control —
+two `framework.*` parameters works too, but it lives outside source control —
 prefer the DAB resource.

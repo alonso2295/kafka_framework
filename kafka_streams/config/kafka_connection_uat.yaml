@@ -42,14 +42,16 @@ schema_registry:
   # none (default): ignores schema changes | restart: restarts the flow when the schema changes
   schema_evolution_mode: "none"
 
-framework:
-  # Raw staging schema for the framework's raw_<entity> streaming tables (the
-  # single Kafka reader per entity; bronze and the DLQ flow derive from raw).
-  # Separate schema from the bronze consumption layer. This file is PER
-  # ENVIRONMENT, so the value is the FINAL schema name (like secret_catalog):
-  # no environment suffix is applied by the framework.
-  raw_schema: bronze_uat.sch_stream_app_banca_raw
-  # Environment's shared DLQ (Delta table created manually; the pipelines only
-  # insert via a Delta sink). FINAL value, like raw_schema and secret_catalog:
-  # no environment suffix is applied by the framework.
-  dlq_table: bronze_uat.sch_stream_app_banca.kafka_dlq
+# Lakehouse layout: where the ingested data lands in THIS environment (uat).
+# The catalogs mapping is the ONLY environment resolution point: entity YAMLs
+# reference the LOGICAL name ('bronze') and stay environment-agnostic — the
+# framework composes raw = <physical>.<raw_schema>.<table>, bronze =
+# <physical>.<schema>.<table> and the per-domain DLQ =
+# <physical>.<schema>.<dlq_table>_<domain> from this block.
+lakehouse:
+  catalogs:
+    bronze:
+      physical: "bronze_uat"                  # logical 'bronze' in this environment
+      schema: "sch_stream_app_banca"           # deserialized (bronze) layer
+      raw_schema: "sch_stream_app_banca_raw"   # raw staging (single Kafka reader)
+      dlq_table: "kafka_dlq"                   # per-domain DLQ prefix: kafka_dlq_<domain>

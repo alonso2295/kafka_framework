@@ -17,27 +17,18 @@ variables:
   pipeline_schema:
     description: "Pipeline schema (target)"
     default: default
-  kafka_environment:
-    description: "Framework environment (framework.environment): suffixes the catalog of qualified bronze tables (bronze.s.t -> bronze_<env>.s.t). Empty = no suffix."
-    default: ""
 
 targets:
   # The 'dev' target, for development purposes. This target is the default.
   dev:
     mode: development
     default: true
-    variables:
-      # In dev, bronze tables go to bronze_dev.sch_stream_app_banca.*
-      kafka_environment: dev
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com
 
   # The 'uat' target, used for certification.
   uat:
     mode: production
-    variables:
-      # In uat, bronze tables go to bronze_uat.sch_stream_app_banca.*
-      kafka_environment: uat
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com
       root_path: /Users/jamd221195@gmail.com/.bundle/${bundle.name}/${bundle.target}
@@ -47,9 +38,6 @@ targets:
   # The 'prod' target, used for production deployment.
   prod:
     mode: production
-    variables:
-      # In prod, bronze tables go to bronze_prod.sch_stream_app_banca.*
-      kafka_environment: prod
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com
       # We always use /Users/jamd221195@gmail.com for all resources to make sure we only have a single copy.
