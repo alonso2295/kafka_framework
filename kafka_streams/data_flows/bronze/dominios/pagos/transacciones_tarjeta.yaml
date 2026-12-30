@@ -1,9 +1,9 @@
 # =============================================================================
-# Entidad: transacciones_tarjeta (dominio pagos — pipeline LDP_Kafka_pagos)
-# Para ingerir una nueva entidad: copia este archivo en la carpeta del dominio,
-# ajusta los parámetros y relanza el pipeline. El framework genera:
-#   - bronze.sch_stream_app_banca.transacciones_tarjeta (payload + value_binary + metadata Kafka)
-#   - flujo dlq_transacciones_tarjeta hacia la DLQ del dominio (bronze_dlq_pagos)
+# Entity: transacciones_tarjeta (pagos domain — LDP_Kafka_pagos pipeline)
+# To ingest a new entity: copy this file into the domain's folder,
+# adjust the parameters and relaunch the pipeline. The framework generates:
+#   - bronze.sch_stream_app_banca.transacciones_tarjeta (deserialized payload + value_binary + Kafka metadata)
+#   - dlq_transacciones_tarjeta flow to the environment's shared DLQ (bronze_<env>.sch_stream_app_banca.kafka_dlq)
 # =============================================================================
 
 entity: transacciones_tarjeta
@@ -11,12 +11,12 @@ topic: banco.transacciones_tarjeta
 schema_subject: banco.transacciones_tarjeta-value
 bronze_table: bronze.sch_stream_app_banca.transacciones_tarjeta
 
-# Opcional: sobrescribe las opciones por defecto de kafka_connection.yaml
+# Optional: overrides the kafka_connection.yaml defaults
 options:
   maxOffsetsPerTrigger: "20000"
 
-# Opcional: expectativas de calidad (expresiones SQL sobre la columna payload).
-# Las filas que NO cumplan van a la DLQ con el nombre de la expectativa fallida.
+# Optional: quality expectations (SQL expressions over the payload column).
+# Rows that DO NOT comply go to the DLQ with the name of the failed expectation.
 expectations:
   transaccion_id_presente: "payload.transaccion_id IS NOT NULL"
   monto_valido: "payload.monto >= 0"

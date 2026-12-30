@@ -1,11 +1,11 @@
 # =============================================================================
-# Entidad: beneficiarios (dominio clientes — pipeline LDP_Kafka_clientes)
-# PENDIENTE: el topic banco.beneficiarios y su subject banco.beneficiarios-value
-# aún NO existen (topic no creado en Kafka / schema no registrado). El framework
-# omitirá esta entidad con una advertencia (sin afectar a asegurados) hasta que:
-#   1) se cree el topic banco.beneficiarios en el cluster,
-#   2) se registre su schema como subject banco.beneficiarios-value,
-#   3) se relance el pipeline.
+# Entity: beneficiarios (clientes domain — LDP_Kafka_clientes pipeline)
+# PENDING: the banco.beneficiarios topic and its subject banco.beneficiarios-value
+# do NOT exist yet (topic not created in Kafka / schema not registered). The
+# framework will skip this entity with a warning (without affecting asegurados) until:
+#   1) the banco.beneficiarios topic is created in the cluster,
+#   2) its schema is registered as subject banco.beneficiarios-value,
+#   3) the pipeline is relaunched.
 # =============================================================================
 
 entity: beneficiarios
@@ -13,8 +13,8 @@ topic: banco.beneficiarios
 schema_subject: banco.beneficiarios-value
 bronze_table: bronze.sch_stream_app_banca.beneficiarios
 
-# Opcional: sobrescribe las opciones por defecto de kafka_connection.yaml
+# Optional: overrides the kafka_connection.yaml defaults
 options:
   maxOffsetsPerTrigger: "20000"
 
-# Opcional: expectativas de calidad (agregar cuando exista el schema del topic).
+# Optional: quality expectations (add once the topic's schema exists).

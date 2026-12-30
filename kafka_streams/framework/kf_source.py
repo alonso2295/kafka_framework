@@ -1,7 +1,7 @@
 """
-Fuente de lectura Kafka del framework: topic como streaming + payload Avro
-deserializado contra el Schema Registry (modo PERMISSIVE: los mensajes corruptos
-quedan con payload NULL y se enrutan a la DLQ en vez de abortar el flujo).
+Kafka read source of the framework: the topic as a stream + the Avro payload
+deserialized against the Schema Registry (PERMISSIVE mode: corrupt messages
+are left with a NULL payload and routed to the DLQ instead of aborting the flow).
 """
 
 from pyspark.sql import functions as F
@@ -13,7 +13,7 @@ from kf_connection import kafka_options, schema_registry_options
 
 
 def read_topic(conn: dict, entity: dict) -> DataFrame:
-    """Lee el topic de la entidad como streaming: defaults de conexión + overrides de entidad."""
+    """Reads the entity's topic as a stream: connection defaults + entity overrides."""
     options = dict(kafka_options(conn))
     options.update(conn["kafka"].get("defaults", {}) or {})
     options.update(entity.get("options", {}) or {})
@@ -24,8 +24,8 @@ def read_topic(conn: dict, entity: dict) -> DataFrame:
 
 
 def enriched_source(conn: dict, entity: dict) -> DataFrame:
-    """Fuente enriquecida: payload deserializado (Avro/Schema Registry) + binario en string
-    + metadata de Kafka. Los mensajes corruptos quedan con payload NULL (modo PERMISSIVE)."""
+    """Enriched source: deserialized payload (Avro/Schema Registry) + the binary as a string
+    + Kafka metadata. Corrupt messages are left with a NULL payload (PERMISSIVE mode)."""
     return (
         read_topic(conn, entity)
         .select(

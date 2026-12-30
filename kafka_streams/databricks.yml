@@ -7,18 +7,18 @@ include:
   - resources/*/*.yml
 
 # ---------------------------------------------------------------------------
-# Parámetros del framework de ingesta Kafka (compartidos por todos los
-# dominios; cada target puede sobreescribirlos).
+# Kafka ingestion framework parameters (shared by all domains; each target
+# can override them).
 # ---------------------------------------------------------------------------
 variables:
   pipeline_catalog:
-    description: "Catálogo del pipeline (default para tablas no calificadas)"
+    description: "Pipeline catalog (default for unqualified tables)"
     default: workspace
   pipeline_schema:
-    description: "Schema (target) del pipeline"
+    description: "Pipeline schema (target)"
     default: default
   kafka_environment:
-    description: "Ambiente del framework (framework.environment): sufija el catálogo de las tablas bronze calificadas (bronze.s.t -> bronze_<env>.s.t). Vacío = sin sufijo."
+    description: "Framework environment (framework.environment): suffixes the catalog of qualified bronze tables (bronze.s.t -> bronze_<env>.s.t). Empty = no suffix."
     default: ""
 
 targets:
@@ -27,16 +27,16 @@ targets:
     mode: development
     default: true
     variables:
-      # En dev las tablas bronze van a bronze_dev.sch_stream_app_banca.*
+      # In dev, bronze tables go to bronze_dev.sch_stream_app_banca.*
       kafka_environment: dev
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com
 
-  # The 'uat' target, used for certification (certificación).
+  # The 'uat' target, used for certification.
   uat:
     mode: production
     variables:
-      # En uat las tablas bronze van a bronze_uat.sch_stream_app_banca.*
+      # In uat, bronze tables go to bronze_uat.sch_stream_app_banca.*
       kafka_environment: uat
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com
@@ -48,7 +48,7 @@ targets:
   prod:
     mode: production
     variables:
-      # En prod las tablas bronze van a bronze_prod.sch_stream_app_banca.*
+      # In prod, bronze tables go to bronze_prod.sch_stream_app_banca.*
       kafka_environment: prod
     workspace:
       host: https://dbc-ad9f621f-e340.cloud.databricks.com

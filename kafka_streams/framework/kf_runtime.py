@@ -1,12 +1,11 @@
 """
-Runtime del pipeline: registro de spark y dbutils.
+Pipeline runtime: spark and dbutils registry.
 
-SDP inyecta los globals spark y dbutils SOLO en el archivo fuente principal de
-cada pipeline (kafka_ingest.py); los módulos importados no los reciben. El
-entrypoint los registra aquí con init() antes de usar el framework, y el resto
-de los módulos accede mediante kf_runtime.spark / kf_runtime.dbutils en tiempo
-de llamada (nunca en tiempo de import, para no capturar referencias antes del
-init).
+SDP injects the spark and dbutils globals ONLY into the main source file of
+each pipeline (kafka_ingest.py); imported modules do not receive them. The
+entrypoint registers them here with init() before using the framework, and the
+rest of the modules access them via kf_runtime.spark / kf_runtime.dbutils at
+call time (never at import time, to avoid capturing references before init).
 """
 
 spark = None
@@ -14,7 +13,7 @@ dbutils = None
 
 
 def init(spark_session, dbutils_session) -> None:
-    """Registra las sesiones del pipeline. Lo llama kafka_ingest.py al arrancar."""
+    """Registers the pipeline sessions. Called by kafka_ingest.py at startup."""
     global spark, dbutils
     spark = spark_session
     dbutils = dbutils_session

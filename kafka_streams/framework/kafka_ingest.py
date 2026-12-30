@@ -1,51 +1,52 @@
 """
-Entrypoint del framework de ingesta metadata-driven: Kafka (Aiven, Avro + Schema
-Registry) -> Lakehouse. Este archivo es la librería principal de cada pipeline de
-dominio y SOLO ORQUESTA; la lógica vive en módulos cohesivos (misma carpeta):
+Entrypoint of the metadata-driven ingestion framework: Kafka (Aiven, Avro +
+Schema Registry) -> Lakehouse. This file is the main library of each domain
+pipeline and ONLY ORCHESTRATES; the logic lives in cohesive modules (same
+folder):
 
-  kf_config.py      Parámetros del pipeline, carga de YAML, sufijo de ambiente y
-                    validación de entidades (tolerante a fallos).
-  kf_connection.py  Adaptador del ecosistema Kafka externo: secretos UC / scopes /
-                    literales, opciones Kafka (SASL_SSL + PLAIN) y del Schema
-                    Registry, cliente REST del registry.
-  kf_source.py      Lectura del topic (streaming) y fuente enriquecida con
-                    deserialización Avro (from_avro, modo PERMISSIVE).
-  kf_quality.py     Condición de registro válido y reason de la DLQ.
-  kf_runtime.py     Registro de las sesiones del pipeline (spark / dbutils),
-                    inyectadas por SDP solo en el archivo fuente principal.
+  kf_config.py      Pipeline parameters, YAML loading, environment suffix and
+                    fault-tolerant entity validation.
+  kf_connection.py  Adapter for the external Kafka ecosystem: UC secrets /
+                    classic scopes / literals, Kafka options (SASL_SSL + PLAIN)
+                    and Schema Registry options, registry REST client.
+  kf_source.py      Topic read (streaming) and enriched source with Avro
+                    deserialization (from_avro, PERMISSIVE mode).
+  kf_quality.py     Valid-record condition and DLQ reason.
+  kf_runtime.py     Registry of the pipeline sessions (spark / dbutils),
+                    injected by SDP only into the main source file.
 
-El framework no contiene rutas ni parámetros de un proyecto concreto: cualquier
-pipeline ETL de dominio lo reutiliza tal cual y se configura con parámetros del
-pipeline (Settings -> Configuration):
+The framework contains no paths or parameters of any specific project: any
+domain ETL pipeline reuses it as-is and is configured through pipeline
+parameters (Settings -> Configuration):
 
-  framework.connection_file  -> ruta del kafka_connection_<ambiente>.yaml
-                                (conexión Kafka, Schema Registry y framework.dlq_table)
-  framework.entities_dir     -> carpeta con los YAML de entidades del dominio
-                               (su nombre define el dominio)
-  framework.environment     -> sufijo de ambiente opcional (dev | uat | prod), inyectado
-                               por el bundle (${bundle.target}) o la configuración del
-                               pipeline; se sufija al catálogo de cada bronze_table y de
-                               la DLQ cuando el nombre está calificado:
-                               bronze.sch.t -> bronze_dev.sch.t. Vacío = sin sufijo.
+  framework.connection_file  -> path to kafka_connection_<environment>.yaml
+                                (Kafka connection, Schema Registry and framework.dlq_table)
+  framework.entities_dir     -> folder with the domain's entity YAMLs
+                                (its name defines the domain)
+  framework.environment      -> optional environment suffix (dev | uat | prod), injected
+                                by the bundle (${bundle.target}) or the pipeline
+                                configuration; it is suffixed to the catalog of each
+                                bronze_table and the DLQ when the name is qualified:
+                                bronze.sch.t -> bronze_dev.sch.t. Empty = no suffix.
 
-Con eso, el pipeline genera automáticamente:
-  - Una streaming table bronze por entidad (bronze_table del YAML, admite nombre
-    calificado catalog.schema.tabla): payload deserializado + value_binary + metadata Kafka.
-  - La DLQ compartida (framework.dlq_table + sufijo de ambiente): tabla Delta creada
-    manualmente por ambiente; los pipelines solo insertan vía sink Delta, con domain_name
-    para el triage por dominio.
+With that, the pipeline automatically generates:
+  - One bronze streaming table per entity (bronze_table from the YAML, qualified
+    catalog.schema.table names supported): deserialized payload + value_binary + Kafka metadata.
+  - The shared DLQ (framework.dlq_table + environment suffix): a Delta table created
+    manually per environment; the pipelines only insert via a Delta sink, with domain_name
+    for per-domain triage.
 
-Receta para un nuevo dominio (pipeline ETL nuevo):
-  1. Crear data_flows/bronze/dominios/<dominio>/ con un YAML por entidad (entity,
-     topic, schema_subject, bronze_table; options y expectations opcionales).
-  2. Añadir las 5 librerías del framework/ al pipeline (kafka_ingest.py y los
-     4 módulos kf_*.py, todos de la misma carpeta para que se importen entre sí).
-  3. Configurar framework.connection_file, framework.entities_dir y (opcional)
-     framework.environment, y lanzar.
+Recipe for a new domain (new ETL pipeline):
+  1. Create data_flows/bronze/dominios/<domain>/ with one YAML per entity (entity,
+     topic, schema_subject, bronze_table; options and expectations optional).
+  2. Add the framework/ libraries to the pipeline (kafka_ingest.py plus the
+     kf_*.py modules, all from the same folder so they can import each other).
+  3. Configure framework.connection_file, framework.entities_dir and (optional)
+     framework.environment, and launch.
 
-Tolerancia a fallos: una entidad con YAML malformado, campos inválidos o subject
-inexistente en el Schema Registry se omite con advertencia; las demás entidades (y la DLQ)
-siguen funcionando. El único requisito global es que el YAML de conexión sea válido.
+Fault tolerance: an entity with a malformed YAML, invalid fields or a subject
+missing from the Schema Registry is skipped with a warning; the other entities
+(and the DLQ) keep working. The only global requirement is a valid connection YAML.
 """
 
 import logging
@@ -61,41 +62,41 @@ from kf_quality import dlq_reason, valid_condition
 from kf_source import enriched_source
 
 # ----------------------------------------------------------------------------
-# Runtime del pipeline: spark y dbutils se inyectan SOLO en este archivo
-# fuente; los módulos kf_* acceden a las sesiones a través de kf_runtime.
+# Pipeline runtime: spark and dbutils are injected ONLY into this source file;
+# the kf_* modules access the sessions through kf_runtime.
 # ----------------------------------------------------------------------------
 kf_runtime.init(spark, dbutils)
 
 # ----------------------------------------------------------------------------
-# Parámetros del pipeline y constantes del dominio
+# Pipeline parameters and domain constants
 # ----------------------------------------------------------------------------
 CONNECTION_FILE = pipeline_param("framework.connection_file")
 ENTITIES_DIR = pipeline_param("framework.entities_dir")
 DOMAIN = os.path.basename(ENTITIES_DIR.rstrip("/"))
 ENTITIES_GLOB = f"{ENTITIES_DIR}/*.yaml"
 
-# Ambiente opcional (dev | uat | prod): se sufija al catálogo de cada bronze_table y de
-# la DLQ cuando el nombre está calificado (bronze.s.t -> bronze_<env>.s.t). Se inyecta
-# desde la configuración del pipeline o desde el target del bundle
-# (framework.environment: ${bundle.target}); ausente o vacío = sin sufijo.
+# Optional environment (dev | uat | prod): suffixed to the catalog of each
+# bronze_table and the DLQ when the name is qualified (bronze.s.t -> bronze_<env>.s.t).
+# Injected from the pipeline configuration or from the bundle target
+# (framework.environment: ${bundle.target}); absent or empty = no suffix.
 ENV_SUFFIX = spark.conf.get("framework.environment", "")
 
 _LOGGER = logging.getLogger(f"kafka_ingest_framework.{DOMAIN}")
 
-# Sink Delta local hacia la DLQ COMPARTIDA del ambiente: tabla Delta creada
-# manualmente (bronze_dev / bronze_uat / bronze_prod.sch_stream_app_banca.kafka_dlq,
-# según framework.dlq_table + framework.environment). Los pipelines NO son dueños
-# de la tabla: solo insertan con append_flow.
+# Local Delta sink to the environment's SHARED DLQ: a Delta table created
+# manually (bronze_dev / bronze_uat / bronze_prod.sch_stream_app_banca.kafka_dlq,
+# per framework.dlq_table + framework.environment). The pipelines do NOT own
+# the table: they only insert with append_flow.
 # Schema: domain_name, topic_name, key_string, value_binary (base64), partition,
 # offset, kafka_timestamp, reason, _ingested_at.
 _DLQ_SINK_NAME = "kafka_dlq_sink"
 
 
 # ----------------------------------------------------------------------------
-# Registro dinámico de datasets por entidad
+# Dynamic dataset registration per entity
 # ----------------------------------------------------------------------------
 def register_entity(conn: dict, entity: dict) -> None:
-    """Registra la streaming table bronze de la entidad y su flujo hacia la DLQ compartida."""
+    """Registers the entity's bronze streaming table and its flow to the shared DLQ."""
     entity_name = entity["entity"]
     topic = entity["topic"]
     bronze_table = apply_env(entity.get("bronze_table", f"bronze_{entity_name}"), ENV_SUFFIX)
@@ -103,8 +104,8 @@ def register_entity(conn: dict, entity: dict) -> None:
     @dp.table(
         name=bronze_table,
         comment=(
-            f"Bronze de la entidad {entity_name}: mensaje Avro deserializado (payload) "
-            f"y mensaje binario en string (value_binary) del topic {topic}."
+            f"Bronze for entity {entity_name}: Avro message deserialized (payload) "
+            f"and binary message as string (value_binary) from topic {topic}."
         ),
     )
     def bronze_entity() -> DataFrame:
@@ -118,8 +119,8 @@ def register_entity(conn: dict, entity: dict) -> None:
         target=_DLQ_SINK_NAME,
         name=f"dlq_{entity_name}",
         comment=(
-            f"Registros descartados del topic {topic} (deserialización o expectativas), "
-            f"insertados en la DLQ compartida del ambiente."
+            f"Discarded records from topic {topic} (deserialization or expectations), "
+            f"inserted into the environment's shared DLQ."
         ),
     )
     def dlq_entity() -> DataFrame:
@@ -141,14 +142,14 @@ def register_entity(conn: dict, entity: dict) -> None:
 
 
 # ----------------------------------------------------------------------------
-# Generación del grafo a partir de la metadata
+# Graph generation from the metadata
 # ----------------------------------------------------------------------------
 _connection = load_yaml(CONNECTION_FILE)
 
-# Tabla destino de la DLQ COMPARTIDA: configurable en kafka_connection.yaml
-# (framework.dlq_table), nombre calificado catalog.schema.tabla; el sufijo de
-# ambiente (framework.environment) se aplica al catálogo. La tabla se crea
-# manualmente por ambiente; los pipelines solo insertan (sink Delta).
+# Target table of the SHARED DLQ: configured in kafka_connection.yaml
+# (framework.dlq_table), qualified catalog.schema.table name; the environment
+# suffix (framework.environment) is applied to the catalog. The table is
+# created manually per environment; the pipelines only insert (Delta sink).
 _DLQ_TEMPLATE = (_connection.get("framework") or {}).get(
     "dlq_table", "bronze.sch_stream_app_banca.kafka_dlq"
 )
@@ -157,19 +158,19 @@ _DLQ_TARGET = apply_env(_DLQ_TEMPLATE, ENV_SUFFIX)
 _VALID_ENTITIES = collect_valid_entities(_connection, ENTITIES_GLOB, _LOGGER)
 if not _VALID_ENTITIES:
     raise RuntimeError(
-        f"Framework: el dominio '{DOMAIN}' no tiene entidades válidas en {ENTITIES_DIR}. "
-        "Revise las advertencias del log del pipeline."
+        f"Framework: domain '{DOMAIN}' has no valid entities in {ENTITIES_DIR}. "
+        "Check the warnings in the pipeline log."
     )
 
-# Sink Delta hacia la DLQ compartida del ambiente (tabla creada manualmente;
-# cada pipeline declara su propio sink local e inserta con append_flow).
+# Delta sink to the environment's shared DLQ (manually created table; each
+# pipeline declares its own local sink and inserts with append_flow).
 dp.create_sink(
     name=_DLQ_SINK_NAME,
     format="delta",
     options={"tableName": _DLQ_TARGET},
 )
 
-# Fase 2: registro de las entidades válidas (las definiciones de datasets quedan
-# fuera de todo try/except; la validación ocurre en funciones puras).
+# Phase 2: register the valid entities (dataset definitions stay outside any
+# try/except; validation happens in pure functions).
 for _entity in _VALID_ENTITIES:
     register_entity(_connection, _entity)

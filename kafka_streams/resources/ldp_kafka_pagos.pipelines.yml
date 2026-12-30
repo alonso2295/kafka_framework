@@ -1,5 +1,5 @@
-# Dominio pagos: pipeline SDP que reutiliza el núcleo genérico y la conexión
-# compartida del bundle. Entidades en dominios/pagos/*.yaml.
+# pagos domain: SDP pipeline that reuses the generic core and the bundle's
+# shared connection. Entities in dominios/pagos/*.yaml.
 resources:
   pipelines:
     ldp_kafka_pagos:

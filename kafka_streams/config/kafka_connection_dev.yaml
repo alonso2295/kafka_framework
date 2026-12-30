@@ -1,50 +1,50 @@
 # =============================================================================
-# Framework de ingesta Kafka -> Lakehouse (metadata-driven)
-# Conexión al cluster Kafka de Aiven y al Schema Registry (Karapace).
-# AMBIENTE: dev — un archivo por ambiente
-# (config/kafka_connection_<ambiente>.yaml, referenciado por los pipelines con
-# ${bundle.target}). Compartida por los pipelines ETL de dominio vía el parámetro
-# framework.connection_file; el framework (framework/kafka_ingest.py) lee este
-# archivo al iniciar.
+# Kafka -> Lakehouse ingestion framework (metadata-driven)
+# Connection to the Aiven Kafka cluster and the Schema Registry (Karapace).
+# ENVIRONMENT: dev — one file per environment
+# (config/kafka_connection_<environment>.yaml, referenced by the pipelines via
+# ${bundle.target}). Shared by the domain ETL pipelines through the
+# framework.connection_file parameter; the framework (framework/kafka_ingest.py)
+# reads this file at startup.
 # =============================================================================
 kafka:
   bootstrap_servers: "kafka-utec-pe-01-utec-data.b.aivencloud.com:28780"
   security_protocol: "SASL_SSL"     # TLS + SASL (Aiven)
   sasl_mechanism: "PLAIN"
-  # Credenciales como SECRETOS DE UNITY CATALOG (catalog.schema.secret).
-  # Mismos nombres de secreto en todos los ambientes: el sufijo del catálogo
-  # (bronze_dev / bronze_uat / bronze_prod) define el ambiente. El framework los
-  # lee con dbutils.secrets.get(catalog=..., schema=..., key=...).
+  # Credentials as UNITY CATALOG SECRETS (catalog.schema.secret).
+  # Same secret names across all environments: the catalog suffix
+  # (bronze_dev / bronze_uat / bronze_prod) defines the environment. The
+  # framework reads them with dbutils.secrets.get(catalog=..., schema=..., key=...).
   secret_catalog: "bronze_dev"
   secret_schema: "sch_stream_app_banca"
   username_secret_key: "kafka_username"
   password_secret_key: "kafka_password"
-  # CA del proyecto Aiven: archivo en el UC Volume del esquema (no va en el YAML).
+  # Aiven project CA: file in the schema's UC Volume (not stored in the YAML).
   truststore_pem_file: "/Volumes/bronze_dev/sch_stream_app_banca/kafka_config/aiven_ca.pem"
-  # Opciones por defecto del lector Kafka (aplicables a todas las entidades;
-  # cada entidad puede sobrescribirlas en su propio YAML).
+  # Default Kafka reader options (apply to all entities;
+  # each entity can override them in its own YAML).
   defaults:
     startingOffsets: "earliest"
     failOnDataLoss: "true"
     maxOffsetsPerTrigger: "10000"
 
 schema_registry:
-  # Karapace (API compatible con Confluent). Usa certificado público: no requiere CA extra.
+  # Karapace (Confluent-compatible API). Uses a public certificate: no extra CA needed.
   url: "https://kafka-utec-pe-01-utec-data.b.aivencloud.com:28772"
-  # Credenciales como secretos UC (mismos nombres en todos los ambientes).
+  # Credentials as UC secrets (same names across all environments).
   secret_catalog: "bronze_dev"
   secret_schema: "sch_stream_app_banca"
   username_secret_key: "schema_registry_username"
   password_secret_key: "schema_registry_password"
-  # PERMISSIVE: los registros que no se pueden deserializar devuelven payload NULL
-  # y el framework los enruta a la tabla DLQ del dominio en lugar de fallar el pipeline.
+  # PERMISSIVE: records that cannot be deserialized return a NULL payload
+  # and the framework routes them to the domain's DLQ table instead of failing the pipeline.
   deserialization_mode: "PERMISSIVE"
-  # none (default): ignora cambios de schema | restart: reinicia el flujo cuando cambia el schema
+  # none (default): ignores schema changes | restart: restarts the flow when the schema changes
   schema_evolution_mode: "none"
 
 framework:
-  # DLQ compartida del ambiente (tabla Delta creada manualmente; los pipelines solo
-  # insertan via sink Delta). El framework aplica el sufijo de ambiente al catalogo:
-  # con framework.environment=dev -> bronze_dev.sch_stream_app_banca.kafka_dlq
-  # (bronze_uat / bronze_prod para los demas ambientes).
+  # Environment's shared DLQ (Delta table created manually; the pipelines only
+  # insert via a Delta sink). The framework applies the environment suffix to the catalog:
+  # with framework.environment=dev -> bronze_dev.sch_stream_app_banca.kafka_dlq
+  # (bronze_uat / bronze_prod for the other environments).
   dlq_table: bronze.sch_stream_app_banca.kafka_dlq

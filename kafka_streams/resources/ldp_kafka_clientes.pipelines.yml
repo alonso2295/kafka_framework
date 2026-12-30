@@ -1,5 +1,5 @@
-# Dominio clientes: pipeline SDP que reutiliza el núcleo genérico y la conexión
-# compartida del bundle. Entidades en dominios/clientes/*.yaml.
+# clientes domain: SDP pipeline that reuses the generic core and the bundle's
+# shared connection. Entities in dominios/clientes/*.yaml.
 resources:
   pipelines:
     ldp_kafka_clientes:

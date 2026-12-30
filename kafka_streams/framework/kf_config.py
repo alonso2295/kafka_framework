@@ -1,11 +1,11 @@
 """
-Configuración y validación de la metadata del framework.
+Configuration and metadata validation for the framework.
 
-Todo lo que es parámetro, YAML o regla de validación — sin registrar datasets:
-  - Parámetros del pipeline (framework.connection_file, framework.entities_dir).
-  - Carga de YAML (conexión y entidades).
-  - Sufijo de ambiente para tablas calificadas (bronze.s.t -> bronze_<env>.s.t).
-  - Validación de entidades tolerante a fallos (la inválida se omite; el resto sigue).
+Everything that is a parameter, YAML or validation rule — without registering datasets:
+  - Pipeline parameters (framework.connection_file, framework.entities_dir).
+  - YAML loading (connection and entities).
+  - Environment suffix for qualified tables (bronze.s.t -> bronze_<env>.s.t).
+  - Fault-tolerant entity validation (invalid ones are skipped; the rest continue).
 """
 
 import glob
@@ -19,36 +19,37 @@ from kf_connection import fetch_registry_subjects
 
 
 # ----------------------------------------------------------------------------
-# Parámetros del pipeline y carga de YAML
+# Pipeline parameters and YAML loading
 # ----------------------------------------------------------------------------
 def pipeline_param(key: str) -> str:
-    """Lee un parámetro de la configuración del pipeline (Settings -> Configuration).
-    Sin estos parámetros el framework no sabe dónde están la conexión ni las entidades."""
+    """Reads a pipeline parameter (Settings -> Configuration).
+    Without these parameters the framework does not know where the connection or the entities are."""
     try:
         return kf_runtime.spark.conf.get(key)
     except Exception:
         raise RuntimeError(
-            f"Falta el parámetro '{key}' en la configuración del pipeline "
-            "(Settings -> Configuration). El núcleo es reutilizable: cada pipeline de "
-            "dominio debe definir framework.connection_file (ruta del kafka_connection.yaml "
-            "del proyecto) y framework.entities_dir (carpeta con los YAML del dominio)."
+            f"Parameter '{key}' missing from the pipeline configuration "
+            "(Settings -> Configuration). The core is reusable: each domain pipeline "
+            "must define framework.connection_file (path to the project's "
+            "kafka_connection.yaml) and framework.entities_dir (folder with the "
+            "domain's YAMLs)."
         ) from None
 
 
 def load_yaml(path: str) -> dict:
-    """Carga un YAML y devuelve un mapeo (vacío si el archivo está vacío)."""
+    """Loads a YAML and returns a mapping (empty if the file is empty)."""
     with open(path, "r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 
 
 # ----------------------------------------------------------------------------
-# Resolución de ambiente
+# Environment resolution
 # ----------------------------------------------------------------------------
 def apply_env(table: str, env_suffix: str) -> str:
-    """Aplica el sufijo de ambiente al catálogo de un nombre calificado de tabla:
-    bronze.sch_stream_app_banca.tabla -> bronze_dev.sch_stream_app_banca.tabla.
-    Los nombres no calificados (tabla o schema.tabla) se devuelven sin cambios:
-    se resuelven contra el catálogo/schema del pipeline."""
+    """Applies the environment suffix to the catalog of a qualified table name:
+    bronze.sch_stream_app_banca.table -> bronze_dev.sch_stream_app_banca.table.
+    Unqualified names (table or schema.table) are returned unchanged:
+    they resolve against the pipeline's catalog/schema."""
     parts = table.split(".")
     if env_suffix and len(parts) == 3:
         parts[0] = f"{parts[0]}_{env_suffix}"
@@ -56,47 +57,47 @@ def apply_env(table: str, env_suffix: str) -> str:
 
 
 # ----------------------------------------------------------------------------
-# Validación de entidades
+# Entity validation
 # ----------------------------------------------------------------------------
 def validate_entity(entity: dict, source_file: str, registered_tables: set) -> None:
-    """Valida la configuración de una entidad y lanza ValueError si es inválida,
-    de modo que el framework pueda omitirla sin afectar a las demás entidades."""
+    """Validates an entity's configuration and raises ValueError if invalid,
+    so the framework can skip it without affecting the other entities."""
     if not isinstance(entity, dict) or not entity:
-        raise ValueError("el YAML está vacío o no contiene un mapeo de parámetros")
+        raise ValueError("the YAML is empty or does not contain a parameter mapping")
     for field in ("entity", "topic"):
         value = entity.get(field)
         if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"campo obligatorio ausente o vacío: '{field}'")
+            raise ValueError(f"required field missing or empty: '{field}'")
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", entity["entity"]):
-        raise ValueError(f"'entity' no es un identificador válido: '{entity['entity']}'")
+        raise ValueError(f"'entity' is not a valid identifier: '{entity['entity']}'")
     table = entity.get("bronze_table", f"bronze_{entity['entity']}")
     parts = table.split(".")
     if not (1 <= len(parts) <= 3) or not all(
         re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", part) for part in parts
     ):
         raise ValueError(
-            f"bronze_table no es un nombre de tabla válido (use tabla o catalog.schema.tabla): '{table}'"
+            f"bronze_table is not a valid table name (use table or catalog.schema.table): '{table}'"
         )
     if table in registered_tables:
-        raise ValueError(f"bronze_table duplicado: '{table}' (ya registrado por otra entidad)")
+        raise ValueError(f"duplicate bronze_table: '{table}' (already registered by another entity)")
     if "expectations" in entity and not isinstance(entity["expectations"], dict):
-        raise ValueError("'expectations' debe ser un mapeo nombre -> expresión SQL")
+        raise ValueError("'expectations' must be a name -> SQL expression mapping")
     for name, predicate in (entity.get("expectations") or {}).items():
         try:
             F.expr(f"({predicate})")
         except Exception as error:
             raise ValueError(
-                f"expectación '{name}' con expresión SQL inválida ({predicate}): {error}"
+                f"expectation '{name}' has an invalid SQL expression ({predicate}): {error}"
             ) from error
     registered_tables.add(table)
 
 
 def collect_valid_entities(conn: dict, entities_glob: str, logger) -> list:
-    """Fase 1 del registro tolerante a fallos: carga y valida el YAML de cada entidad.
-    Una entidad inválida (YAML malformado, campos ausentes, subject inexistente en el
-    Schema Registry, expectativas con SQL inválido, tabla duplicada) se omite con una
-    advertencia, sin afectar a las demás. Las validaciones usan try/except dentro de
-    esta función: nunca envuelven definiciones de datasets."""
+    """Phase 1 of fault-tolerant registration: loads and validates each entity's YAML.
+    An invalid entity (malformed YAML, missing fields, subject missing from the
+    Schema Registry, expectations with invalid SQL, duplicate table) is skipped
+    with a warning, without affecting the rest. Validations use try/except inside
+    this function: they never wrap dataset definitions."""
     valid_entities = []
     skipped_entities = []
     registered_tables = set()
@@ -104,8 +105,8 @@ def collect_valid_entities(conn: dict, entities_glob: str, logger) -> list:
         subjects = fetch_registry_subjects(conn)
     except Exception as error:
         logger.warning(
-            "No se pudo consultar el Schema Registry para prevalidar subjects (%s); "
-            "se continúa sin prevalidación de subjects.",
+            "Could not query the Schema Registry to pre-validate subjects (%s); "
+            "continuing without subject pre-validation.",
             error,
         )
         subjects = None
@@ -116,21 +117,21 @@ def collect_valid_entities(conn: dict, entities_glob: str, logger) -> list:
             subject = entity.get("schema_subject", f'{entity["topic"]}-value')
             if subjects is not None and subject not in subjects:
                 raise ValueError(
-                    f"el subject '{subject}' no existe en el Schema Registry "
-                    "(registra el schema del topic o corrige schema_subject)"
+                    f"the subject '{subject}' does not exist in the Schema Registry "
+                    "(register the topic's schema or fix schema_subject)"
                 )
             valid_entities.append(entity)
         except Exception as error:
             skipped_entities.append(path)
             logger.warning(
-                "Entidad omitida por error de configuración (%s): %s",
+                "Entity skipped due to a configuration error (%s): %s",
                 path,
                 error,
             )
     if skipped_entities:
         logger.warning(
-            "Framework: %d de %d entidad(es) omitidas por configuración inválida: %s. "
-            "Las entidades válidas continúan con su ingesta.",
+            "Framework: %d of %d entity/entities skipped due to invalid configuration: %s. "
+            "The valid entities continue with their ingestion.",
             len(skipped_entities),
             len(valid_entities) + len(skipped_entities),
             ", ".join(skipped_entities),

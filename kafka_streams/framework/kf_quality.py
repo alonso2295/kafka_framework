@@ -1,13 +1,13 @@
 """
-Calidad de datos del framework: condición de registro válido y razón (reason) de
-descarte hacia la DLQ compartida (deserialization_failed o expectativas fallidas).
+Data quality for the framework: the valid-record condition and the discard
+reason for the shared DLQ (deserialization_failed or failed expectations).
 """
 
 from pyspark.sql import functions as F
 
 
 def valid_condition(entity: dict):
-    """Condición de registro válido: deserialización exitosa + todas las expectativas."""
+    """Valid-record condition: successful deserialization + all expectations."""
     valid = F.col("payload").isNotNull()
     for predicate in (entity.get("expectations") or {}).values():
         valid = valid & F.expr(f"({predicate})")
@@ -15,7 +15,7 @@ def valid_condition(entity: dict):
 
 
 def dlq_reason(entity: dict):
-    """Columna reason de la DLQ: deserialization_failed o nombres de expectativas fallidas."""
+    """reason column of the DLQ: deserialization_failed or the names of the failed expectations."""
     reason = F.when(F.col("payload").isNull(), F.lit("deserialization_failed"))
     expectations = entity.get("expectations") or {}
     if expectations:
