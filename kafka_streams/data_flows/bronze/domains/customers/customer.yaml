@@ -4,7 +4,7 @@
 # adjust the parameters and relaunch the pipeline. The framework composes
 # the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
 #   - bronze_dev.sch_stream_app_banca_raw.customer (raw staging: every message,
-#     payload + base64 value_binary + Kafka metadata)
+#     payload + value_binary (raw Avro bytes, BINARY) + Kafka metadata)
 #   - bronze_dev.sch_stream_app_banca.customer (deserialized records, from raw)
 #   - an append flow routing non-deserializable records (poison pills) with
 #     their payload to the domain's DLQ

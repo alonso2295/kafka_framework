@@ -37,7 +37,7 @@ Create `data_flows/bronze/domains/payments/refund.yaml`:
 # adjust the parameters and relaunch the pipeline. The framework composes
 # the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
 #   - bronze_dev.sch_stream_app_banca_raw.refund (raw staging: every message,
-#     payload + base64 value_binary + Kafka metadata)
+#     payload + value_binary (raw Avro bytes, BINARY) + Kafka metadata)
 #   - bronze_dev.sch_stream_app_banca.refund (deserialized records, from raw)
 #   - an append flow routing non-deserializable records (poison pills) with
 #     their payload to the domain's DLQ
@@ -77,14 +77,14 @@ pipelines are named `[dev jamd221195] LDP_Kafka_payments`).
 
 - The raw staging table `bronze_dev.sch_stream_app_banca_raw.refund` exists
   (`bronze_uat` / `bronze_prod` in the other targets), with the deserialized `payload`
-  struct, `value_binary` (base64) and the Kafka metadata columns.
+  struct, `value_binary` (BINARY — the raw Avro bytes) and the Kafka metadata columns.
 - The bronze streaming table `bronze_dev.sch_stream_app_banca.refund` exists, derived
   from raw (every deserialized record, same `_ingested_at` as raw).
 - The topic is backfilled from `startingOffsets: earliest` (unless the entity
   overrides it) — raw is the only dataset touching Kafka.
 - Records that fail deserialization (poison pills) land in the domain's DLQ
   (`bronze_<env>.sch_stream_app_banca.kafka_dlq_payments`) with `reason =
-  deserialization_failed` and their original bytes in `value_binary` (base64;
+  deserialization_failed` and their original bytes in `value_binary` (BINARY;
   there is no `payload` column — poison pills have NULL payload by definition).
   The DLQ table itself is created by the pipeline on its first update — nothing
   to set up manually.

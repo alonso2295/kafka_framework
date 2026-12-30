@@ -21,8 +21,9 @@ def read_topic(conn: dict, entity: dict) -> DataFrame:
 
 
 def enriched_source(conn: dict, entity: dict) -> DataFrame:
-    """Enriched source: deserialized payload (Avro/Schema Registry) + the binary message
-    as base64 (lossless: the original Avro bytes can be recovered for replay/reprocessing)
+    """Enriched source: deserialized payload (Avro/Schema Registry) + the raw
+    message bytes as BINARY (lossless wire format: the exact Avro bytes as
+    consumed, directly usable for replay/reprocessing — no base64 layer)
     + Kafka metadata. Corrupt messages are left with a NULL payload (PERMISSIVE mode)."""
     return (
         read_topic(conn, entity)
@@ -34,7 +35,9 @@ def enriched_source(conn: dict, entity: dict) -> DataFrame:
                 options=schema_registry_options(conn),
             ).alias("payload"),
             F.col("key").cast("string").alias("key_string"),
-            F.base64(F.col("value")).alias("value_binary"),
+            # The raw Kafka value, exactly as consumed (BINARY): the wire-format
+            # Avro bytes — zero transformation, zero CPU, directly replayable.
+            F.col("value").alias("value_binary"),
             F.col("topic"),
             F.col("partition"),
             F.col("offset"),

@@ -35,9 +35,9 @@ _LOGGER = logging.getLogger(f"kafka_ingest_framework.{DOMAIN}")
 # by this pipeline — created empty right here; each entity's dlq_<entity>
 # append flow writes its poison pills into it. No manual per-environment
 # prerequisite: the table is born on the pipeline's first update.
-# Schema: domain_name, topic_name, key_string, value_binary (base64 — the
-# original bytes, lossless, for triage and replay), partition, offset,
-# kafka_timestamp, reason (always deserialization_failed), _ingested_at.
+# Schema: domain_name, topic_name, key_string, value_binary (BINARY — the
+# original Avro bytes, lossless wire format, for triage and replay), partition,
+# offset, kafka_timestamp, reason (always deserialization_failed), _ingested_at.
 
 
 # ----------------------------------------------------------------------------
@@ -55,13 +55,14 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
     bronze_table = tables["bronze"]
     raw_table = tables["raw"]
 
-    # RAW: every message from the topic — deserialized payload, base64 bytes,
-    # Kafka metadata — materialized ONCE. The topic is consumed here and only here.
+    # RAW: every message from the topic — deserialized payload, raw message
+    # bytes (BINARY), Kafka metadata — materialized ONCE. The topic is consumed
+    # here and only here.
     @dp.table(
         name=raw_table,
         comment=(
             f"Raw staging for entity {entity_name}: every message from topic {topic} "
-            "(deserialized payload, binary message as base64, Kafka metadata, "
+            "(deserialized payload, raw message bytes as BINARY, Kafka metadata, "
             "_ingested_at). Internal to the framework: consumers read the bronze table."
         ),
     )
@@ -76,8 +77,8 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
         name=bronze_table,
         comment=(
             f"Bronze for entity {entity_name}: successfully deserialized records "
-            f"from topic {topic} (deserialized payload, binary message as "
-            f"base64, Kafka metadata), filtered from {raw_table}."
+            f"from topic {topic} (deserialized payload, raw message bytes as "
+            f"BINARY, Kafka metadata), filtered from {raw_table}."
         ),
     )
     def bronze_entity() -> DataFrame:
@@ -89,15 +90,15 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
 
     # DLQ: poison pills only (records whose payload could not be deserialized),
     # also derived from raw — technical failures, NOT business rules (silver's
-    # job). payload goes in as VARIANT so each DLQ row carries the original
-    # message for triage and replay.
+    # job). value_binary carries the original wire-format bytes: each DLQ row
+    # keeps the message for triage and replay.
     @dp.append_flow(
         target=_DLQ_TABLE,
         name=f"dlq_{entity_name}",
         comment=(
             f"Records from topic {topic} that failed deserialization (poison "
             "pills), inserted into the domain's DLQ with their original "
-            "bytes (base64)."
+            "bytes (BINARY)."
         ),
     )
     def dlq_entity() -> DataFrame:
@@ -108,7 +109,7 @@ def register_entity(conn: dict, entity: dict, tables: dict) -> None:
                 F.lit(DOMAIN).alias("domain_name"),
                 F.lit(topic).alias("topic_name"),
                 F.col("key_string"),
-                # value_binary (base64) IS the original message: payload is NULL
+                # value_binary (BINARY) IS the original message: payload is NULL
                 # for poison pills by definition (that is why they are here),
                 # so there is no deserialized payload to store — replay
                 # recovers the record from the raw bytes.
@@ -146,13 +147,13 @@ dp.create_streaming_table(
     name=_DLQ_TABLE,
     schema=(
         "domain_name STRING, topic_name STRING, key_string STRING, "
-        "value_binary STRING, partition INT, offset BIGINT, "
+        "value_binary BINARY, partition INT, offset BIGINT, "
         "kafka_timestamp TIMESTAMP, reason STRING, _ingested_at TIMESTAMP"
     ),
     comment=(
         f"DLQ of the '{DOMAIN}' domain (created by this pipeline): records "
         "from the domain's topics that failed deserialization (poison "
-        "pills), stored with the original message bytes as base64 "
+        "pills), stored with the original message bytes as BINARY "
         "(value_binary) for triage and replay. reason is always "
         "deserialization_failed: business quality rules belong to the silver layer."
     ),

@@ -35,7 +35,7 @@ it reads two pieces of metadata and registers the datasets dynamically at pipeli
        ├─ deserialized ─► bronze_<env>.sch_stream_app_banca.<entity>  (streaming table)
        └─ poison pills ─► bronze_<env>.sch_stream_app_banca.kafka_dlq_<domain>
                             (streaming table created by each pipeline:
-                           deserialization_failed + value_binary base64)
+                           deserialization_failed + value_binary BINARY)
 ```
 
 Two metadata inputs (both configured via pipeline parameters, `Settings -> Configuration`):
@@ -53,7 +53,7 @@ keep ingesting. The only global requirement is a valid connection YAML.
 (`kafka_dlq_<domain>`, e.g. `bronze_dev.sch_stream_app_banca.kafka_dlq_payments`),
 created by the domain's own pipeline (empty at first; the entities' append flows fill
 it — no manual setup). It stores ONLY records that could not be deserialized (poison
-pills: `reason = deserialization_failed`), with the original message bytes as base64
+pills: `reason = deserialization_failed`), with the original message bytes as BINARY
 (`value_binary`) for replay — there is no `payload` column: poison pills have a NULL
 payload by definition. Purging or replaying one domain's DLQ never
 interferes with another domain. Global triage: query the `kafka_dlq_*` tables (each
@@ -109,7 +109,7 @@ connection YAML, validates the entities and registers, per entity, three dataset
 SINGLE Kafka reader, holding every message), the **bronze streaming table** (every
 deserialized record, derived from raw — no second Kafka read) and the **append flow to
 the domain's DLQ** (poison pills only — failed deserialization, with the original
-bytes as base64). It also declares, ONCE per domain, the **DLQ streaming table itself**
+bytes as BINARY). It also declares, ONCE per domain, the **DLQ streaming table itself**
 (`kafka_dlq_<domain>`, created empty by the pipeline — no manual setup). All dataset
 definitions are generated from metadata — this file never contains entity-specific
 logic.
@@ -135,6 +135,9 @@ logic.
 The only module that talks to the outside world:
 - **Credentials** with priority: Unity Catalog secrets (`catalog.schema.secret`, catalog
   suffix defines the environment) → classic Databricks secret scopes → YAML literals (compatibility).
+  Malformed secret references (partial Unity Catalog blocks, orphan keys, empty sources)
+  **fail fast at startup** with an actionable error instead of ingesting with NULL
+  credentials.
 - **Kafka options** (SASL_SSL + PLAIN with Databricks shaded classes, CA truststore as PEM
   read from a UC Volume).
 - **Schema Registry options** (Avro deserialization, PERMISSIVE mode) and a small REST
@@ -145,7 +148,9 @@ If anything changes in Aiven, Karapace or the secrets policy, this is the only f
 ### `framework/kf_source.py` — streaming source
 Reads each entity's topic as a stream (connection defaults + per-entity overrides) and
 produces the enriched source: `payload` (Avro-deserialized via `from_avro` against the
-registry, PERMISSIVE mode), `key_string`, `value_binary` (base64), `topic`, `partition`,
+registry, PERMISSIVE mode), `key_string`, `value_binary` (BINARY — the raw Avro bytes
+exactly as consumed: the lossless wire-format message, zero transformation, directly
+replayable), `topic`, `partition`,
 `offset`, `kafka_timestamp`. Corrupt messages keep a NULL `payload` and flow to the DLQ
 instead of aborting the pipeline.
 
@@ -244,7 +249,7 @@ and validate + deploy the bundle. Full guide:
 - **Per-domain DLQ (technical failures only)**: `bronze_<env>.sch_stream_app_banca.
   kafka_dlq_<domain>` — a streaming table CREATED by each domain pipeline on its
   first update, so there is no manual DLQ prerequisite per environment. Columns:
-  `domain_name`, `topic_name`, `key_string`, `value_binary` (base64 — the original
+  `domain_name`, `topic_name`, `key_string`, `value_binary` (BINARY — the original
   bytes for replay; no `payload` column: poison pills have NULL payload by
   definition), `partition`, `offset`, `kafka_timestamp`, `reason` (always
   `deserialization_failed`), `_ingested_at`. Business quality rules live in the
