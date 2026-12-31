@@ -1,6 +1,7 @@
 """Pipeline session registry. SDP injects the spark/dbutils globals only into the
 main source file (kafka_ingest.py); imported modules access them through this
-registry at call time, never at import time. See README.md for details."""
+registry at call time, never at import time. See ../../README.md (repository root)
+for details."""
 
 spark = None
 dbutils = None

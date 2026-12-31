@@ -57,7 +57,7 @@ options:
 # live in the silver layer (not implemented yet).
 ```
 
-Full field reference: the *Entity YAML* section in the [central README](../README.md).
+Full field reference: the *Entity YAML* section in the [central README](../../README.md).
 
 ### Step 2 — Make the file reachable by the pipeline
 
@@ -156,7 +156,7 @@ Per environment, before the first deploy: the `bronze_<env>` catalog, the
 `sch_stream_app_bank` and `sch_stream_app_bank_raw` schemas, the `kafka_config`
 volume with `aiven_ca.pem` and the four UC secrets. The per-domain DLQ tables are
 created by the pipelines themselves — no manual table setup. Details in the
-*Environments, security & prerequisites* section of the [central README](../README.md)
+*Environments, security & prerequisites* section of the [central README](../../README.md)
 and in the REQUIREMENT note at the top of each `config/kafka_connection_<env>.yaml`.
 `dev` is already set up.
 

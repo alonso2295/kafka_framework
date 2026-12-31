@@ -1,6 +1,6 @@
 """Entrypoint of the metadata-driven Kafka -> Lakehouse ingestion framework:
 orchestration and dynamic dataset registration only; all logic lives in the
-kf_* modules. See README.md for the full framework documentation."""
+kf_* modules. See ../../README.md (repository root) for the full framework documentation."""
 
 import logging
 import os

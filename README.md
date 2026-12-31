@@ -1,4 +1,4 @@
-# kafka_streams — Kafka → Lakehouse Ingestion Framework
+# kafka_framework — Kafka → Lakehouse Ingestion Framework
 
 Metadata-driven ingestion framework built on **Lakeflow Spark Declarative Pipelines (SDP)**.
 It ingests Avro messages from a Kafka cluster (Aiven) through the **Schema Registry**
@@ -6,12 +6,16 @@ It ingests Avro messages from a Kafka cluster (Aiven) through the **Schema Regis
 tables to Unity Catalog. One generic core, zero per-project code: an entire domain
 pipeline is pure **YAML metadata**.
 
-The project is a **Declarative Automation Bundle (DAB)** with `dev` / `uat` / `prod`
-targets and two domain pipelines (`payments`, `customers`) that share the same core
-and connection files; each domain owns its DLQ (`kafka_dlq_<domain>`).
+The repository is a **Declarative Automation Bundle (DAB)** (bundle root:
+`kafka_streams/`) with `dev` / `uat` / `prod` targets and three domain pipelines
+(`payments`, `customers`, `loans`) that share the same core and connection files;
+each domain owns its DLQ (`kafka_dlq_<domain>`).
 
-How-to guides: [ingest a new topic](docs/adding_topics_and_pipelines.md) ·
-[create a new pipeline](docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
+Unless stated otherwise, relative paths in this document are bundle-relative
+(i.e. rooted at `kafka_streams/`).
+
+How-to guides: [ingest a new topic](kafka_streams/docs/adding_topics_and_pipelines.md) ·
+[create a new pipeline](kafka_streams/docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
 
 ---
 
@@ -67,37 +71,42 @@ evaluated at bronze — they belong to the silver layer.
 ## Repository structure
 
 ```
-kafka_streams/
-├── databricks.yml                          # DAB definition: variables + dev/uat/prod targets
-├── README.md
-├── docs/
-│   └── adding_topics_and_pipelines.md      # how-to guides: new topic, new pipeline
-├── config/                                 # ONE connection file PER environment
-│   ├── kafka_connection_dev.yaml
-│   ├── kafka_connection_uat.yaml
-│   └── kafka_connection_prod.yaml
-├── framework/                              # generic, project-agnostic core
-│   ├── kafka_ingest.py                     # entrypoint: orchestrates and registers datasets
-│   ├── kf_config.py                        # parameters, YAML loading, lakehouse resolution, validation
-│   ├── kf_connection.py                    # external-world adapter: secrets + Kafka/SR options
-│   ├── kf_source.py                        # streaming topic read + Avro deserialization
-│   ├── kf_quality.py                       # technical validity: bronze/DLQ split
-│   └── kf_runtime.py                       # spark/dbutils session registry
-├── resources/                              # DAB resources: ONE pipeline per domain
-│   ├── ldp_kafka_payments.pipelines.yml
-│   └── ldp_kafka_customers.pipelines.yml
-└── data_flows/
-    ├── bronze/
-    │   ├── domains/                        # ONE folder PER domain, entity YAMLs inside
-    │   │   ├── payments/
-    │   │   │   ├── payment.yaml
-    │   │   │   └── transaction.yaml
-    │   │   └── customers/
-    │   │       └── customer.yaml
-    │   └── generators/                     # dev helpers: dummy-data producers for testing
-    │       └── dummy_data_customers.ipynb
-    └── silver/                             # placeholder for the silver layer (not implemented yet)
-        └── domains/
+kafka_framework/                            # Git repository root
+├── README.md                               # this file — full framework documentation
+└── kafka_streams/                          # DAB bundle root (synced in place by the dev target)
+    ├── databricks.yml                      # DAB definition: variables + dev/uat/prod targets
+    ├── docs/
+    │   └── adding_topics_and_pipelines.md  # how-to guides: new topic, new pipeline
+    ├── config/                             # ONE connection file PER environment
+    │   ├── kafka_connection_dev.yaml
+    │   ├── kafka_connection_uat.yaml
+    │   └── kafka_connection_prod.yaml
+    ├── framework/                          # generic, project-agnostic core
+    │   ├── kafka_ingest.py                 # entrypoint: orchestrates and registers datasets
+    │   ├── kf_config.py                    # parameters, YAML loading, lakehouse resolution, validation
+    │   ├── kf_connection.py                # external-world adapter: secrets + Kafka/SR options
+    │   ├── kf_source.py                    # streaming topic read + Avro deserialization
+    │   ├── kf_quality.py                   # technical validity: bronze/DLQ split
+    │   └── kf_runtime.py                   # spark/dbutils session registry
+    ├── resources/                          # DAB resources: ONE pipeline per domain
+    │   ├── ldp_kafka_payments.pipelines.yml
+    │   ├── ldp_kafka_customers.pipelines.yml
+    │   └── ldp_kafka_loans.pipelines.yml
+    └── data_flows/
+        ├── bronze/
+        │   ├── domains/                    # ONE folder PER domain, entity YAMLs inside
+        │   │   ├── payments/
+        │   │   │   ├── payment.yaml
+        │   │   │   └── transaction.yaml
+        │   │   ├── customers/
+        │   │   │   └── customer.yaml
+        │   │   └── loans/
+        │   │       └── loan.yaml
+        │   └── generators/                 # dev helpers: dummy-data producers for testing
+        │       ├── dummy_data_customers.ipynb
+        │       └── dummy_data_loans.ipynb
+        └── silver/                         # placeholder for the silver layer (not implemented yet)
+            └── domains/
 ```
 
 ---
@@ -197,8 +206,9 @@ Each YAML inside `data_flows/bronze/domains/<domain>/` describes one Kafka topic
 with a warning, and the entity activates on a later restart once the subject
 is registered.
 
-Current entities: `payment` and `transaction` (domain `payments`) and `customer`
-(domain `customers`); all subjects follow the `<topic>-value` convention.
+Current entities: `payment` and `transaction` (domain `payments`), `customer`
+(domain `customers`) and `loan` (entity `loans_loan`, domain `loans`); all subjects
+follow the `<topic>-value` convention.
 
 ---
 
@@ -232,13 +242,13 @@ entity YAML into the domain's folder, adjust `entity`, `topic` and `schema_subje
 (the tables are composed from the connection YAML's `lakehouse` block), and restart
 the pipeline — the framework picks it up on the next update,
 no code or library changes. Full guide:
-[docs/adding_topics_and_pipelines.md](docs/adding_topics_and_pipelines.md).
+[kafka_streams/docs/adding_topics_and_pipelines.md](kafka_streams/docs/adding_topics_and_pipelines.md).
 
 **Create a new pipeline (new domain)** (e.g. `loans`): create
 `data_flows/bronze/domains/loans/` with one entity YAML per topic, copy
 `resources/ldp_kafka_payments.pipelines.yml` as `resources/ldp_kafka_loans.pipelines.yml`,
 and validate + deploy the bundle. Full guide:
-[docs/adding_topics_and_pipelines.md](docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
+[kafka_streams/docs/adding_topics_and_pipelines.md](kafka_streams/docs/adding_topics_and_pipelines.md#guide-2--create-a-new-pipeline-new-domain).
 
 ---
 

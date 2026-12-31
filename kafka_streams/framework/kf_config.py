@@ -1,6 +1,6 @@
 """Configuration and metadata validation for the framework: pipeline parameters,
 YAML loading, lakehouse table resolution and fault-tolerant entity validation.
-See README.md for the full framework documentation."""
+See ../../README.md (repository root) for the full framework documentation."""
 
 import glob
 import re

@@ -1,6 +1,6 @@
 """Adapter for the external Kafka ecosystem (Aiven + Karapace): credentials,
 Kafka/Schema Registry options and the registry REST client.
-See README.md for the full framework documentation."""
+See ../../README.md (repository root) for the full framework documentation."""
 
 import logging
 

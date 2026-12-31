@@ -1,6 +1,6 @@
 """Technical validity for the framework's bronze / DLQ split.
 The DLQ stores ONLY records that could not be deserialized (poison pills);
-business quality rules belong to the SILVER layer (see README.md)."""
+business quality rules belong to the SILVER layer (see ../../README.md, repository root)."""
 
 from pyspark.sql import functions as F
 

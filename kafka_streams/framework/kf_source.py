@@ -1,5 +1,6 @@
 """Streaming Kafka source: topic read and Avro deserialization against the
-Schema Registry (PERMISSIVE mode). See README.md for the full framework documentation."""
+Schema Registry (PERMISSIVE mode). See ../../README.md (repository root) for the full
+framework documentation."""
 
 from pyspark.sql import functions as F
 from pyspark.sql.dataframe import DataFrame
