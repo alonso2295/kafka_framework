@@ -105,15 +105,37 @@ def truststore(kafka: dict) -> str:
 # ----------------------------------------------------------------------------
 # Connection options
 # ----------------------------------------------------------------------------
+# Login module per SASL mechanism. Databricks shades Kafka under 'kafkashaded'
+# (mandatory prefix on serverless compute); PLAIN and SCRAM share the same
+# username/password JAAS options, only the login class changes.
+_LOGIN_MODULES = {
+    "PLAIN": "kafkashaded.org.apache.kafka.common.security.plain.PlainLoginModule",
+    "SCRAM-SHA-256": "kafkashaded.org.apache.kafka.common.security.scram.ScramLoginModule",
+    "SCRAM-SHA-512": "kafkashaded.org.apache.kafka.common.security.scram.ScramLoginModule",
+}
+
+
+def _login_module(mechanism: str) -> str:
+    """JAAS login class for the SASL mechanism; fails fast on unsupported ones
+    (a wrong class surfaces only later, as a cryptic Kafka SASL handshake error)."""
+    try:
+        return _LOGIN_MODULES[mechanism.upper()]
+    except (KeyError, AttributeError):
+        raise RuntimeError(
+            f"Unsupported SASL mechanism '{mechanism}' in the connection YAML: "
+            f"supported mechanisms are {', '.join(sorted(_LOGIN_MODULES))}."
+        ) from None
+
+
 def kafka_options(conn: dict) -> dict:
-    """Kafka authentication options (SASL_SSL + PLAIN with Databricks shaded classes)."""
+    """Kafka authentication options (SASL_SSL, PLAIN or SCRAM, Databricks shaded classes)."""
     kafka = conn["kafka"]
     return {
         "kafka.bootstrap.servers": kafka["bootstrap_servers"],
         "kafka.security.protocol": kafka["security_protocol"],
         "kafka.sasl.mechanism": kafka["sasl_mechanism"],
         "kafka.sasl.jaas.config": (
-            "kafkashaded.org.apache.kafka.common.security.plain.PlainLoginModule required "
+            f"{_login_module(kafka['sasl_mechanism'])} required "
             f'username="{resolve_username(kafka)}" password="{resolve_password(kafka)}";'
         ),
         # Project's Aiven CA as a PEM truststore (from a UC Volume or a literal)
