@@ -1,0 +1,30 @@
+# =============================================================================
+# Entity: payment (payments domain — LDP_Kafka_payments pipeline)
+# To ingest a new entity: copy this file into the domain's folder,
+# adjust the parameters and relaunch the pipeline. The framework composes
+# the tables from the connection YAML's lakehouse block (dev: bronze_dev.*):
+#   - bronze_dev.sch_stream_app_bank_raw.payment (raw staging: every message,
+#     payload + value_binary (raw Avro bytes, BINARY) + Kafka metadata)
+#   - bronze_dev.sch_stream_app_bank.payment (deserialized records, from raw;
+#     payload + Kafka metadata, no value_binary — the bytes live only in raw)
+#   - an append flow routing non-deserializable records (poison pills) with
+#     their payload to the domain's DLQ
+#     (dev: bronze_dev.sch_stream_app_bank.kafka_dlq_payments)
+# =============================================================================
+
+entity: loans_loan
+topic: loans.loan
+schema_subject: loans.loan-value
+
+# Table placement is composed from the connection YAML's lakehouse block:
+# bronze_dev.sch_stream_app_bank_raw.payment (raw) and
+# bronze_dev.sch_stream_app_bank.payment (bronze). Optional per-entity
+# overrides: catalog, schema, raw_schema, table (table defaults to entity).
+
+# Optional: overrides the kafka_connection.yaml defaults
+options:
+  maxOffsetsPerTrigger: "20000"
+
+# Quality note: business rules are NOT evaluated at bronze — the DLQ only
+# receives records that fail deserialization. Business quality rules will
+# live in the silver layer (not implemented yet).

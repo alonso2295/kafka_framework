@@ -1,0 +1,26 @@
+# loans domain: SDP pipeline that reuses the generic core and the bundle's
+# shared connection. Entities in domains/loans/*.yaml.
+resources:
+  pipelines:
+    ldp_kafka_loans:
+      name: LDP_Kafka_loans
+      catalog: ${var.pipeline_catalog}
+      target: ${var.pipeline_schema}
+      serverless: true
+      continuous: false
+      libraries:
+        - file:
+            path: ${workspace.file_path}/framework/kafka_ingest.py
+        - file:
+            path: ${workspace.file_path}/framework/kf_config.py
+        - file:
+            path: ${workspace.file_path}/framework/kf_connection.py
+        - file:
+            path: ${workspace.file_path}/framework/kf_source.py
+        - file:
+            path: ${workspace.file_path}/framework/kf_quality.py
+        - file:
+            path: ${workspace.file_path}/framework/kf_runtime.py
+      configuration:
+        framework.connection_file: ${workspace.file_path}/config/kafka_connection_${bundle.target}.yaml
+        framework.entities_dir: ${workspace.file_path}/data_flows/bronze/domains/loans
